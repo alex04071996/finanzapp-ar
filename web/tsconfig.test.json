@@ -1,0 +1,9 @@
+{
+  // Pruebas (Vitest): mismas reglas que la app + tipos de Node (node:fs).
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "types": ["vite/client", "node"]
+  },
+  "include": ["src"],
+  "exclude": []
+}

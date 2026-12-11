@@ -1,0 +1,17 @@
+# FinanzApp — configuración de gitleaks (Fase 13-2, cierre). Usa las reglas por
+# omisión de gitleaks; esta allowlist cubre, con huella EXACTA (commit:archivo:regla:línea,
+# tal como la imprime `gitleaks detect`), los únicos 2 valores ficticios que el escaneo de
+# la auditoría encontró en pruebas — no son secretos reales, son cadenas de prueba escritas
+# a mano para ejercitar la validación de secretos de la instancia y de las sesiones.
+# Evidencia cruda: finanzapp-ops/audit/2026-12/gitleaks-report.json.
+title = "finanzapp"
+
+[allowlist]
+description = "Tokens ficticios en pruebas (Fase 13-2, sin riesgo real)"
+fingerprints = [
+  # api/src/common/instance-secrets.spec.ts — mismo valor ficticio en dos líneas.
+  "2bc73b5dcbbf3cae0ead63216a9fcab390a5ddbe:api/src/common/instance-secrets.spec.ts:generic-api-key:19",
+  "2bc73b5dcbbf3cae0ead63216a9fcab390a5ddbe:api/src/common/instance-secrets.spec.ts:generic-api-key:23",
+  # api/src/auth/session/session-lifecycle.db.spec.ts — "clave-de-prueba-123".
+  "0b8d39c150c6425952ebfa6668af21754acf7a55:api/src/auth/session/session-lifecycle.db.spec.ts:generic-api-key:35",
+]

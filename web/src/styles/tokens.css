@@ -1,0 +1,504 @@
+/* ─────────────────────────────────────────────────────────────────────────
+   FinanzApp — Tokens de diseño (Fase 3a)
+
+   Fuente de verdad visual: la MAQUETA APROBADA. Los valores de color,
+   tipografía y radios son EXACTOS y no se cambian aquí sin cambiar la maqueta.
+
+   Tres capas (ui-ux-pro-max · design-system):
+     1. PRIMITIVOS   --palette-*        valores crudos, sin significado
+     2. SEMÁNTICOS   --bg, --text, ...  significado; CAMBIAN POR TEMA
+     3. COMPONENTE   --card-*, --nav-*  por componente; referencian semánticos
+   Después, index.css mapea los semánticos a los nombres del tema de shadcn
+   (--background, --card, --primary, --chart-*, --sidebar-*) y a Tailwind.
+
+   Temas: cada tema es un bloque [data-theme="<nombre>"] que redefine SOLO la
+   capa semántica, más una entrada en THEMES (src/lib/theme.ts) con su
+   esquema (light|dark). Añadir un tema = un bloque nuevo aquí + una entrada;
+   ningún componente cambia.
+
+   Acentos (Fase 12-2): el usuario elige un ACENTO de una paleta fija
+   (ThemeAccent de @finanzapp/contracts). Cada acento = un bloque
+   [data-accent] (claro) + [data-scheme='dark'][data-accent] (oscuro) que
+   define SOLO --accent-* (capa 2b); los temas los consumen en --primary,
+   --primary-fg, --link y el foco. Logo, categorías y series NO cambian con
+   el acento (el color sigue a la entidad). Ojo: --accent-* no es el
+   --accent de shadcn (fondo de hover, en index.css).
+
+   Reglas de contraste (verificadas por src/styles/contrast.test.ts, ≥ 4.5:1):
+   - El TEXTO nunca usa --primary (en oscuro no llega a 4.5 sobre surface):
+     para texto de acento usar --link. --primary es para rellenos, bordes y foco.
+   - Texto sobre un relleno --primary usa --primary-fg (blanco u oscuro, el
+     que pase; p. ej. índigo oscuro: #0D1218, porque blanco sobre #6E6EF0 da 4.08).
+   - Bordes de controles de formulario (--control-border) ≥ 3 sobre bg/surface/
+     surface-2 (12-3); --border (tarjetas) es decorativo.
+   - Por acento y modo: texto sobre el relleno ≥ 4.5, acento como texto ≥ 4.5
+     sobre bg/surface/surface-2, relleno (foco y bordes) ≥ 3 sobre los mismos.
+   - En el menú lateral, el ítem ACTIVO usa --nav-text (no --nav-text-muted:
+     en oscuro da 4.47 sobre --nav-active).
+   ───────────────────────────────────────────────────────────────────────── */
+
+/* ═══════════════ 1. PRIMITIVOS ═══════════════
+   Rampa de neutros ordenada por luminancia (0 = blanco, 975 = más oscuro). */
+:root {
+  --palette-slate-0: #ffffff;
+  --palette-slate-25: #f4f6f9;
+  --palette-slate-50: #f1f4f8;
+  --palette-slate-75: #e7edf4;
+  --palette-slate-100: #e2e8f0;
+  --palette-slate-150: #d5deea;
+  --palette-slate-200: #c9d4e1;
+  --palette-slate-400: #97a6b8;
+  --palette-slate-450: #8e9db2;
+  --palette-slate-500: #7d8ba0;
+  --palette-slate-600: #55657a;
+  --palette-slate-850: #243041;
+  --palette-slate-875: #1c2531;
+  --palette-slate-900: #141b24;
+  --palette-slate-925: #0f172a;
+  --palette-slate-950: #0d1218;
+  --palette-slate-975: #0a0f14;
+
+  --palette-navy-800: #1b2e4d;
+  --palette-navy-900: #0b1b33;
+
+  --palette-indigo-300: #9c9cf7;
+  --palette-indigo-500: #6e6ef0;
+  --palette-indigo-600: #5b5bd6; /* marca */
+  --palette-indigo-700: #4747c2;
+
+  --palette-green-400: #34d399;
+  --palette-green-700: #047857;
+  --palette-red-400: #f87171;
+  --palette-red-600: #dc2626; /* badge de alertas (maqueta, ambos temas) */
+  --palette-red-700: #b91c1c;
+  --palette-amber-400: #fbbf24;
+  --palette-amber-600: #d97706;
+  --palette-amber-700: #b45309;
+  --palette-blue-400: #60a5fa;
+  --palette-blue-600: #2563eb;
+  --palette-teal-400: #2dd4bf; /* acento del logo */
+  --palette-teal-600: #0d9488;
+  --palette-violet-400: #a78bfa;
+  --palette-violet-600: #7c3aed;
+
+  /* Fase 12-2 — tonos de los acentos (validados por contrast.test.ts). */
+  --palette-cobalt-600: #1a56db; /* el azul del teléfono hasta la 1.21.0 */
+  --palette-blue-300: #93c5fd;
+  --palette-sky-700: #0369a1;
+  --palette-sky-400: #38bdf8;
+  --palette-sky-300: #7dd3fc;
+  --palette-cyan-700: #0e7490;
+  --palette-cyan-400: #22d3ee;
+  --palette-cyan-300: #67e8f9;
+  --palette-teal-700: #0f766e;
+  --palette-teal-300: #5eead4;
+  --palette-green-300: #6ee7b7;
+  --palette-violet-700: #6d28d9;
+  --palette-violet-300: #c4b5fd;
+  --palette-fuchsia-700: #a21caf;
+  --palette-fuchsia-400: #e879f9;
+  --palette-fuchsia-300: #f0abfc;
+  --palette-rose-700: #be123c;
+  --palette-rose-400: #fb7185;
+  --palette-rose-300: #fda4af;
+  --palette-orange-700: #c2410c;
+  --palette-orange-400: #fb923c;
+  --palette-orange-300: #fdba74;
+  --palette-amber-300: #fcd34d;
+  --palette-slate-300: #cbd5e1;
+  --palette-slate-700: #334155;
+  --palette-black-a10: rgb(0 0 0 / 0.1); /* velo de diálogos */
+
+  /* Fase 7a-2 — tonos de las categorías (estadísticas). Validados con el
+     validador de paletas de dataviz: banda de luminosidad, croma, separación
+     CVD y normal entre vecinos (orden del enum) y ≥ 3:1 contra la superficie en
+     claro y oscuro. 16 colores no se distinguen todos entre sí (limitación
+     aceptada): siempre van con etiqueta, leyenda o tabla. */
+  --palette-orange-600: #ea580c;
+  --palette-teal-600-cat: #0d9488;
+  --palette-sky-600: #0284c7;
+  --palette-yellow-700: #a16207;
+  --palette-cyan-600: #0891b2;
+  --palette-red-600-cat: #dc2626;
+  --palette-blue-500: #3b82f6;
+  --palette-emerald-600: #059669;
+  --palette-fuchsia-600: #c026d3;
+  --palette-rose-500: #f43f5e;
+  --palette-rose-600: #e11d48;
+  --palette-iris-500: #6366f1;
+  --palette-iris-600: #4f46e5;
+  --palette-lime-600: #65a30d;
+  --palette-pink-600: #db2777;
+  --palette-violet-500: #8b5cf6;
+  --palette-green-600: #16a34a;
+  --palette-green-800: #15803d;
+
+  /* Tipografía y forma (no dependen del tema) */
+  --palette-font-display: 'Space Grotesk Variable', 'Space Grotesk', ui-sans-serif, system-ui, sans-serif;
+  --palette-font-sans: 'Inter Variable', 'Inter', ui-sans-serif, system-ui, sans-serif;
+  --palette-radius-14: 14px;
+  --palette-radius-10: 10px;
+  --palette-radius-8: 8px;
+}
+
+/* ═══════════════ 2. SEMÁNTICOS (por tema) ═══════════════ */
+
+/* Claro (también el valor por defecto si no hay data-theme). */
+:root,
+[data-theme='light'] {
+  --bg: var(--palette-slate-25);
+  --surface: var(--palette-slate-0);
+  --surface-2: var(--palette-slate-50);
+  --border: var(--palette-slate-100);
+  --control-border: var(--palette-slate-500); /* 12-3: inputs, selects, casillas y opciones (≥ 3:1) */
+  --text: var(--palette-slate-925);
+  --text-muted: var(--palette-slate-600);
+  --primary: var(--accent-fill);
+  --primary-fg: var(--accent-on);
+  --link: var(--accent-ink);
+  --positive: var(--palette-green-700);
+  --negative: var(--palette-red-700);
+  --warning: var(--palette-amber-700);
+  --series-1: var(--palette-blue-600);
+  --series-2: var(--palette-teal-600);
+  --series-3: var(--palette-violet-600);
+  --series-4: var(--palette-amber-600);
+  --nav-bg: var(--palette-navy-900);
+  --nav-text: var(--palette-slate-150);
+  --nav-text-muted: var(--palette-slate-450);
+  --nav-active: var(--palette-navy-800);
+  --brand: var(--palette-indigo-600);
+  --brand-accent: var(--palette-teal-400);
+
+  /* Fase 7a-2 — color FIJO por categoría de gasto (todas las vistas). */
+  --cat-supermercado: var(--palette-orange-600);
+  --cat-restaurantes-cafes: var(--palette-teal-600-cat);
+  --cat-transporte: var(--palette-amber-600);
+  --cat-salud-farmacia: var(--palette-sky-600);
+  --cat-entretenimiento: var(--palette-yellow-700);
+  --cat-suscripciones: var(--palette-cyan-600);
+  --cat-hogar-servicios: var(--palette-red-700);
+  --cat-ropa-calzado: var(--palette-blue-600);
+  --cat-tecnologia: var(--palette-emerald-600);
+  --cat-viajes: var(--palette-fuchsia-600);
+  --cat-educacion: var(--palette-rose-600);
+  --cat-deportes-bienestar: var(--palette-iris-600);
+  --cat-inversion-ahorro: var(--palette-lime-600);
+  --cat-transferencia: var(--palette-pink-600);
+  --cat-comisiones-intereses: var(--palette-violet-600);
+  --cat-otros: var(--palette-green-800);
+  --cat-none: var(--palette-slate-600); /* Sin categoría */
+  --cat-other: var(--palette-slate-500); /* Otras (fuera del top 5) */
+  --stat-income: var(--palette-teal-600);
+  --stat-expense: var(--palette-amber-700);
+  --stat-savings: var(--palette-indigo-700);
+}
+
+[data-theme='dark'] {
+  --bg: var(--palette-slate-950);
+  --surface: var(--palette-slate-900);
+  --surface-2: var(--palette-slate-875);
+  --border: var(--palette-slate-850);
+  --control-border: var(--palette-slate-450);
+  --text: var(--palette-slate-75);
+  --text-muted: var(--palette-slate-400);
+  --primary: var(--accent-fill);
+  --primary-fg: var(--accent-on);
+  --link: var(--accent-ink);
+  --positive: var(--palette-green-400);
+  --negative: var(--palette-red-400);
+  --warning: var(--palette-amber-400);
+  --series-1: var(--palette-blue-400);
+  --series-2: var(--palette-teal-400);
+  --series-3: var(--palette-violet-400);
+  --series-4: var(--palette-amber-400);
+  --nav-bg: var(--palette-slate-975);
+  --nav-text: var(--palette-slate-200);
+  --nav-text-muted: var(--palette-slate-500);
+  --nav-active: var(--palette-slate-875);
+  --brand: var(--palette-indigo-600);
+  --brand-accent: var(--palette-teal-400);
+
+  --cat-supermercado: var(--palette-orange-600);
+  --cat-restaurantes-cafes: var(--palette-teal-600-cat);
+  --cat-transporte: var(--palette-amber-600);
+  --cat-salud-farmacia: var(--palette-sky-600);
+  --cat-entretenimiento: var(--palette-yellow-700);
+  --cat-suscripciones: var(--palette-cyan-600);
+  --cat-hogar-servicios: var(--palette-red-600-cat);
+  --cat-ropa-calzado: var(--palette-blue-500);
+  --cat-tecnologia: var(--palette-emerald-600);
+  --cat-viajes: var(--palette-fuchsia-600);
+  --cat-educacion: var(--palette-rose-500);
+  --cat-deportes-bienestar: var(--palette-iris-500);
+  --cat-inversion-ahorro: var(--palette-lime-600);
+  --cat-transferencia: var(--palette-pink-600);
+  --cat-comisiones-intereses: var(--palette-violet-500);
+  --cat-otros: var(--palette-green-600);
+  --cat-none: var(--palette-slate-400);
+  --cat-other: var(--palette-slate-500);
+  --stat-income: var(--palette-teal-400);
+  --stat-expense: var(--palette-amber-400);
+  --stat-savings: var(--palette-indigo-300);
+}
+
+/* ═══════════════ 2b. ACENTOS (Fase 12-2) ═══════════════
+   Uno por ThemeAccent (orden = el de la cuadrícula de Ajustes). En cada uno:
+   --accent-fill  relleno de botones, foco y bordes de acento (≥ 3 sobre fondos)
+   --accent-on    texto sobre el relleno (blanco u oscuro, ≥ 4.5)
+   --accent-ink   acento como TEXTO (enlaces; ≥ 4.5 sobre bg/surface/surface-2)
+   --accent-solid / --accent-solid-on  ítem activo del menú (mismo en ambos
+                  modos, como la maqueta: el relleno claro con su texto)
+   --accent-nav-ring  foco dentro del menú (siempre oscuro): el relleno oscuro
+   Sin data-accent (sin JS) rige índigo. Un elemento con su propio data-accent
+   (las muestras de Ajustes) toma los valores de ESE acento en el modo vigente:
+   usa --accent-* directo (no --primary, que se resuelve en la raíz). */
+:root {
+  --accent-fill: var(--palette-indigo-600);
+  --accent-on: var(--palette-slate-0);
+  --accent-ink: var(--palette-indigo-700);
+  --accent-solid: var(--palette-indigo-600);
+  --accent-solid-on: var(--palette-slate-0);
+  --accent-nav-ring: var(--palette-indigo-500);
+}
+[data-scheme='dark'] {
+  --accent-fill: var(--palette-indigo-500);
+  --accent-on: var(--palette-slate-950);
+  --accent-ink: var(--palette-indigo-300);
+}
+
+/* Índigo (por omisión: la maqueta) */
+[data-accent='indigo'] {
+  --accent-fill: var(--palette-indigo-600);
+  --accent-on: var(--palette-slate-0);
+  --accent-ink: var(--palette-indigo-700);
+  --accent-solid: var(--palette-indigo-600);
+  --accent-solid-on: var(--palette-slate-0);
+  --accent-nav-ring: var(--palette-indigo-500);
+}
+[data-scheme='dark'][data-accent='indigo'],
+[data-scheme='dark'] [data-accent='indigo'] {
+  --accent-fill: var(--palette-indigo-500);
+  --accent-on: var(--palette-slate-950);
+  --accent-ink: var(--palette-indigo-300);
+}
+
+/* Azul */
+[data-accent='blue'] {
+  --accent-fill: var(--palette-cobalt-600);
+  --accent-on: var(--palette-slate-0);
+  --accent-ink: var(--palette-cobalt-600);
+  --accent-solid: var(--palette-cobalt-600);
+  --accent-solid-on: var(--palette-slate-0);
+  --accent-nav-ring: var(--palette-blue-400);
+}
+[data-scheme='dark'][data-accent='blue'],
+[data-scheme='dark'] [data-accent='blue'] {
+  --accent-fill: var(--palette-blue-400);
+  --accent-on: var(--palette-slate-950);
+  --accent-ink: var(--palette-blue-300);
+}
+
+/* Cielo */
+[data-accent='sky'] {
+  --accent-fill: var(--palette-sky-700);
+  --accent-on: var(--palette-slate-0);
+  --accent-ink: var(--palette-sky-700);
+  --accent-solid: var(--palette-sky-700);
+  --accent-solid-on: var(--palette-slate-0);
+  --accent-nav-ring: var(--palette-sky-400);
+}
+[data-scheme='dark'][data-accent='sky'],
+[data-scheme='dark'] [data-accent='sky'] {
+  --accent-fill: var(--palette-sky-400);
+  --accent-on: var(--palette-slate-950);
+  --accent-ink: var(--palette-sky-300);
+}
+
+/* Cian */
+[data-accent='cyan'] {
+  --accent-fill: var(--palette-cyan-700);
+  --accent-on: var(--palette-slate-0);
+  --accent-ink: var(--palette-cyan-700);
+  --accent-solid: var(--palette-cyan-700);
+  --accent-solid-on: var(--palette-slate-0);
+  --accent-nav-ring: var(--palette-cyan-400);
+}
+[data-scheme='dark'][data-accent='cyan'],
+[data-scheme='dark'] [data-accent='cyan'] {
+  --accent-fill: var(--palette-cyan-400);
+  --accent-on: var(--palette-slate-950);
+  --accent-ink: var(--palette-cyan-300);
+}
+
+/* Turquesa */
+[data-accent='teal'] {
+  --accent-fill: var(--palette-teal-700);
+  --accent-on: var(--palette-slate-0);
+  --accent-ink: var(--palette-teal-700);
+  --accent-solid: var(--palette-teal-700);
+  --accent-solid-on: var(--palette-slate-0);
+  --accent-nav-ring: var(--palette-teal-400);
+}
+[data-scheme='dark'][data-accent='teal'],
+[data-scheme='dark'] [data-accent='teal'] {
+  --accent-fill: var(--palette-teal-400);
+  --accent-on: var(--palette-slate-950);
+  --accent-ink: var(--palette-teal-300);
+}
+
+/* Esmeralda */
+[data-accent='emerald'] {
+  --accent-fill: var(--palette-green-700);
+  --accent-on: var(--palette-slate-0);
+  --accent-ink: var(--palette-green-700);
+  --accent-solid: var(--palette-green-700);
+  --accent-solid-on: var(--palette-slate-0);
+  --accent-nav-ring: var(--palette-green-400);
+}
+[data-scheme='dark'][data-accent='emerald'],
+[data-scheme='dark'] [data-accent='emerald'] {
+  --accent-fill: var(--palette-green-400);
+  --accent-on: var(--palette-slate-950);
+  --accent-ink: var(--palette-green-300);
+}
+
+/* Violeta */
+[data-accent='violet'] {
+  --accent-fill: var(--palette-violet-600);
+  --accent-on: var(--palette-slate-0);
+  --accent-ink: var(--palette-violet-700);
+  --accent-solid: var(--palette-violet-600);
+  --accent-solid-on: var(--palette-slate-0);
+  --accent-nav-ring: var(--palette-violet-400);
+}
+[data-scheme='dark'][data-accent='violet'],
+[data-scheme='dark'] [data-accent='violet'] {
+  --accent-fill: var(--palette-violet-400);
+  --accent-on: var(--palette-slate-950);
+  --accent-ink: var(--palette-violet-300);
+}
+
+/* Fucsia */
+[data-accent='fuchsia'] {
+  --accent-fill: var(--palette-fuchsia-700);
+  --accent-on: var(--palette-slate-0);
+  --accent-ink: var(--palette-fuchsia-700);
+  --accent-solid: var(--palette-fuchsia-700);
+  --accent-solid-on: var(--palette-slate-0);
+  --accent-nav-ring: var(--palette-fuchsia-400);
+}
+[data-scheme='dark'][data-accent='fuchsia'],
+[data-scheme='dark'] [data-accent='fuchsia'] {
+  --accent-fill: var(--palette-fuchsia-400);
+  --accent-on: var(--palette-slate-950);
+  --accent-ink: var(--palette-fuchsia-300);
+}
+
+/* Rosa */
+[data-accent='rose'] {
+  --accent-fill: var(--palette-rose-600);
+  --accent-on: var(--palette-slate-0);
+  --accent-ink: var(--palette-rose-700);
+  --accent-solid: var(--palette-rose-600);
+  --accent-solid-on: var(--palette-slate-0);
+  --accent-nav-ring: var(--palette-rose-400);
+}
+[data-scheme='dark'][data-accent='rose'],
+[data-scheme='dark'] [data-accent='rose'] {
+  --accent-fill: var(--palette-rose-400);
+  --accent-on: var(--palette-slate-950);
+  --accent-ink: var(--palette-rose-300);
+}
+
+/* Naranja */
+[data-accent='orange'] {
+  --accent-fill: var(--palette-orange-700);
+  --accent-on: var(--palette-slate-0);
+  --accent-ink: var(--palette-orange-700);
+  --accent-solid: var(--palette-orange-700);
+  --accent-solid-on: var(--palette-slate-0);
+  --accent-nav-ring: var(--palette-orange-400);
+}
+[data-scheme='dark'][data-accent='orange'],
+[data-scheme='dark'] [data-accent='orange'] {
+  --accent-fill: var(--palette-orange-400);
+  --accent-on: var(--palette-slate-950);
+  --accent-ink: var(--palette-orange-300);
+}
+
+/* Ámbar */
+[data-accent='amber'] {
+  --accent-fill: var(--palette-amber-700);
+  --accent-on: var(--palette-slate-0);
+  --accent-ink: var(--palette-amber-700);
+  --accent-solid: var(--palette-amber-700);
+  --accent-solid-on: var(--palette-slate-0);
+  --accent-nav-ring: var(--palette-amber-400);
+}
+[data-scheme='dark'][data-accent='amber'],
+[data-scheme='dark'] [data-accent='amber'] {
+  --accent-fill: var(--palette-amber-400);
+  --accent-on: var(--palette-slate-950);
+  --accent-ink: var(--palette-amber-300);
+}
+
+/* Grafito */
+[data-accent='graphite'] {
+  --accent-fill: var(--palette-slate-700);
+  --accent-on: var(--palette-slate-0);
+  --accent-ink: var(--palette-slate-700);
+  --accent-solid: var(--palette-slate-700);
+  --accent-solid-on: var(--palette-slate-0);
+  --accent-nav-ring: var(--palette-slate-300);
+}
+[data-scheme='dark'][data-accent='graphite'],
+[data-scheme='dark'] [data-accent='graphite'] {
+  --accent-fill: var(--palette-slate-300);
+  --accent-on: var(--palette-slate-950);
+  --accent-ink: var(--palette-slate-300);
+}
+
+/* Esquema del navegador (scrollbars, controles nativos) según el tema. */
+[data-scheme='light'] {
+  color-scheme: light;
+}
+[data-scheme='dark'] {
+  color-scheme: dark;
+}
+
+/* ═══════════════ 3. COMPONENTE ═══════════════ */
+:root {
+  --font-display-family: var(--palette-font-display);
+  --font-sans-family: var(--palette-font-sans);
+
+  --radius-card-size: var(--palette-radius-14); /* tarjetas, diálogos */
+  --radius-control-size: var(--palette-radius-10); /* botones, inputs, selects */
+  --radius-small-size: var(--palette-radius-8); /* chips, ítems de menú, badges */
+
+  --card-bg: var(--surface);
+  --card-border: var(--border);
+
+  /* Maqueta del dashboard (Fase 3b) — mismos valores en ambos temas. */
+  --nav-item-active-bg: var(--accent-solid); /* ítem activo del menú: acento + su texto (índigo: 5.37:1) */
+  --nav-item-active-fg: var(--accent-solid-on);
+  --avatar-bg: var(--brand-accent); /* avatar: teal + marino (9.4:1) */
+  --avatar-fg: var(--palette-navy-900);
+  --badge-bg: var(--palette-red-600); /* contador de alertas: blanco sobre #DC2626 (4.83:1) */
+  --badge-fg: var(--palette-slate-0);
+  /* Color por indicador (maqueta): débito s1 azul, deuda violeta, neta teal, gastos ámbar. */
+  --kpi-debit: var(--series-1);
+  --kpi-debt: var(--series-3);
+  --kpi-net: var(--series-2);
+  --kpi-expenses: var(--series-4);
+
+  /* Banda DESARROLLO: fija en ambos temas (blanco sobre ámbar 700 = 5.0:1). */
+  --dev-banner-bg: var(--palette-amber-700);
+  --dev-banner-fg: var(--palette-slate-0);
+
+  --nav-width: 15.5rem;
+  --topbar-height: 3.75rem;
+  --focus-ring: var(--primary);
+  --nav-focus-ring: var(--accent-nav-ring);
+  --overlay: var(--palette-black-a10); /* velo detrás de diálogos y paneles */
+}

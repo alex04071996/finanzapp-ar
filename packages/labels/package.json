@@ -1,0 +1,11 @@
+{
+  "name": "@finanzapp/labels",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Etiquetas de UI (Fase 7a-1): valores runtime tipados contra @finanzapp/contracts, sin dependencias. La web lo importa; el móvil y el API conservan copias con prueba de igualdad.",
+  "main": "src/index.ts",
+  "types": "src/index.ts",
+  "scripts": {
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  }
+}

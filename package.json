@@ -1,0 +1,16 @@
+{
+  "name": "finanzapp-monorepo",
+  "version": "0.0.0",
+  "private": true,
+  "description": "FinanzApp — monorepo. Workspaces: packages/* (contrato de tipos compartido) y web/ (cliente web React + Vite, Fase 3). api/ y mobile/ se mantienen como paquetes independientes (no workspaces) y consumen @finanzapp/contracts por tsconfig paths; el contrato es solo-tipos, así que no hay dependencia de runtime.",
+  "workspaces": [
+    "packages/*",
+    "web"
+  ],
+  "scripts": {
+    "verify": "bash scripts/verify.sh"
+  },
+  "devDependencies": {
+    "typescript": "^5.6.2"
+  }
+}

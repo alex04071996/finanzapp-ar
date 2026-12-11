@@ -1,0 +1,30 @@
+{
+  "extends": "expo/tsconfig.base",
+  "compilerOptions": {
+    "strict": true,
+    "paths": {
+      "@/*": [
+        "./src/*"
+      ],
+      "@finanzapp/contracts": [
+        "../packages/contracts/src/index.d.ts"
+      ]
+    }
+  },
+  "include": [
+    "**/*.ts",
+    "**/*.tsx",
+    ".expo/types/**/*.d.ts",
+    "expo-env.d.ts",
+    "nativewind-env.d.ts",
+    ".expo/types/**/*.ts"
+  ],
+  "exclude": [
+    "src/offline/__tests__/**",
+    "src/**/__tests__/**",
+    "src/test/**",
+    "src/__jest__/**/*.jest.tsx",
+    "vitest.config.mts",
+    "node_modules"
+  ]
+}

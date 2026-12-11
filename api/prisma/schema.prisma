@@ -1,0 +1,1826 @@
+// ─────────────────────────────────────────────────────────────
+// FinanzApp — Prisma Schema
+// Implementa la Sección 5 del ARCHITECTURE.md
+// Reglas: dinero = Decimal (nunca Float), IDs = uuid,
+//         timestamps con @default(now())/@updatedAt,
+//         relaciones con nombre explícito.
+// ─────────────────────────────────────────────────────────────
+
+generator client {
+  provider      = "prisma-client-js"
+  // native = entorno local; el target musl-openssl-3.0.x cubre Alpine
+  // (imágenes node:20-alpine de dev y producción).
+  binaryTargets = ["native", "linux-musl-openssl-3.0.x"]
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ───────────────────────────── ENUMS ─────────────────────────
+
+enum DeviceType {
+  mobile
+  web
+}
+
+enum CycleStatus {
+  open
+  awaiting_close
+  closed
+}
+
+enum AccountType {
+  cash
+  investment
+}
+
+enum PaymentFrequency {
+  daily
+  monthly
+  quarterly
+  four_monthly
+  semi_annual
+}
+
+enum DebitTxType {
+  deposit
+  expense
+  interest
+  transfer_in
+  transfer_out
+  credit_payment
+  loan_disbursement // Fase 9-1: desembolso de un préstamo recibido (entra; no es ingreso)
+  loan_payment // Fase 9-1: pago o abono a un préstamo (sale; capital no es gasto, interés+IVA sí)
+  loan_given // Fase 9-2: préstamo otorgado (sale; no es gasto)
+  loan_collection // Fase 9-2: cobro de un préstamo otorgado (entra; no es ingreso)
+  term_open // Fase 10a-1: apertura de una inversión a plazo (sale; no es gasto)
+  term_close // Fase 10a-1: regreso del capital de una inversión a plazo (entra; no es ingreso)
+  property_purchase // Fase 10a-2: salida por la compra de un inmueble (enganche/pago; no es gasto)
+  property_sale // Fase 10a-2: entrada por la venta de un inmueble (conversión de activo; no es ingreso)
+  security_deposit_in // Fase 10a-2: depósito en garantía recibido (entra; pasivo, no es ingreso)
+  security_deposit_out // Fase 10a-2: depósito en garantía devuelto (sale; no es gasto)
+  broker_deposit // Fase 10b: depósito del banco a una casa de bolsa (sale; traspaso, no es gasto)
+  broker_withdrawal // Fase 10b: retiro de una casa de bolsa al banco, parte de capital (entra; no es ingreso)
+  credit_payment_reversal // Fase 12-1: anulación de un pago de tarjeta (entra; ni ingreso ni gasto)
+  job_refund // Fase 12-1: devolución de una venta o trabajo cobrado (sale; resta del ingreso, no es gasto)
+}
+
+enum PeriodStatus {
+  open
+  closed
+}
+
+enum DifferenceType {
+  unregistered_expense
+  unregistered_deposit
+  undefined
+}
+
+enum NotificationType {
+  credit_payment_reminder
+  monthly_cut_reminder
+  cut_off_proximity_check
+  sub_account_created
+  post_payment_reconciliation
+  security_setup_required
+  recurring_auto_failed // Fase 8a-1: no se pudo registrar automáticamente
+  recurring_paused // Fase 8a-1: plantilla pausada (cuenta/tarjeta archivada)
+  budget_threshold // Fase 8a-2: una categoría (o el global) llegó al 80 %, 100 % o se rebasó
+  term_investment_maturity // Fase 10a-1: hoy vence (o venció sin registrar) una inversión a plazo
+  dividend_due // Fase 10b-1: dividendo esperado por confirmar (una vez por casa, emisora y mes)
+  price_sync_failed // Fase 10b-1.1: el job de precios falló 3 días seguidos (una vez por racha)
+  job_payment_due // Fase 11-1: hoy vence un cobro esperado de un trabajo (con pendiente)
+  recurring_suggestions // Fase 12-3: hay recurrentes sugeridas nuevas (una alerta agrupada por búsqueda)
+  session_compromised // Fase 13-2 (N-2): reuso de un refresh token ya reemplazado, fuera de la ventana de gracia
+  new_device_login // Fase 13-2 (M-1): primer inicio de sesión desde un device_id nuevo para el usuario
+  login_attempts_warning // Fase 13-2 (N-1): varios intentos de login fallidos seguidos contra la cuenta
+}
+
+// Origen de un snapshot mensual de patrimonio (Fix P1):
+//  - auto:          creado por el job el día 1 a las 00:01
+//  - late:          creado tardío (el servidor estuvo caído el día 1)
+//  - reconstructed: backfill reconstruido desde el historial (net/credit en null)
+enum CreditAdjustmentKind {
+  charge
+  credit
+}
+
+enum CreditAdjustmentReason {
+  interest
+  fee
+  tax
+  bonus
+  other
+}
+
+enum SnapshotSource {
+  auto
+  late
+  reconstructed
+}
+
+// Categorías de GASTO (Fix A2; Fase 7a-1: también gastos de débito y
+// COMISIONES_INTERESES). Nullable: el histórico queda sin categoría (null),
+// sin auto-fill. Ingresos: IncomeCategory (enum separado, decisión 7a-1).
+enum TransactionCategory {
+  SUPERMERCADO
+  RESTAURANTES_CAFES
+  TRANSPORTE
+  SALUD_FARMACIA
+  ENTRETENIMIENTO
+  SUSCRIPCIONES
+  HOGAR_SERVICIOS
+  ROPA_CALZADO
+  TECNOLOGIA
+  VIAJES
+  EDUCACION
+  DEPORTES_BIENESTAR
+  INVERSION_AHORRO
+  TRANSFERENCIA
+  COMISIONES_INTERESES
+  OTROS
+}
+
+// Fase 7a-1 — categorías de INGRESO (solo depósitos de débito). Los
+// rendimientos se clasifican solos ("RENDIMIENTOS", derivado en el feed; no se
+// guarda) y el histórico de depósitos queda sin categoría.
+enum IncomeCategory {
+  NOMINA
+  TRABAJO_INDEPENDIENTE
+  REEMBOLSO
+  VENTA
+  REGALO
+  OTRO_INGRESO
+  RENTAS // Fase 10a-2: renta cobrada de un inmueble (y lo retenido de un depósito en garantía)
+}
+
+// ──────────────── RECURRENTES (Fase 8a-1) ────────────────
+// Motor genérico de movimientos recurrentes (lo reutilizarán rentas y pagos de
+// préstamos). Plantilla → ocurrencias (una por fecha) → movimiento vinculado.
+enum RecurringKind {
+  debit_expense
+  debit_deposit
+  credit_purchase
+  transfer
+  plan_contribution // Fase 8b-1: aportación VIRTUAL a una meta (no mueve dinero)
+  loan_payment // Fase 9-1: pago de un préstamo recibido (siempre con confirmación)
+}
+
+enum RecurringFrequency {
+  weekly // cada 7 días desde el inicio
+  biweekly // cada 14 días desde el inicio
+  semimonthly // día 15 y último día del mes
+  monthly // día del inicio (inexistente → último del mes)
+  bimonthly // cada 2 meses
+  every_n_months // cada interval_months meses
+  yearly // mismo día y mes (29-feb → 28 en años no bisiestos)
+}
+
+enum RecurringEndType {
+  none
+  date
+  count
+}
+
+enum RecurringMode {
+  confirm // pide confirmación (default): nunca se registra solo
+  auto // registra automáticamente (solo monto fijo)
+}
+
+enum RecurringStatus {
+  active
+  paused
+}
+
+// Un automático que falla queda por_confirmar con failure_code/message (decisión 8a-1).
+enum OccurrenceStatus {
+  por_confirmar
+  confirmada
+  omitida
+  registrada_auto
+}
+
+// ──────────────────── USUARIOS Y SESIONES ────────────────────
+
+model User {
+  id                   String    @id @default(uuid())
+  username             String    @unique @db.VarChar(50)
+  passwordHash         String    @map("password_hash") @db.VarChar(255)
+  fullName             String?   @map("full_name")
+  email                String?   @unique
+  recoveryTokenHash    String?   @map("recovery_token_hash")
+  recoveryExpiresAt    DateTime? @map("recovery_expires_at")
+  passwordIsDefault    Boolean   @default(true) @map("password_is_default")
+  // Fase 3a: minutos de inactividad tras los que una sesión WEB debe confirmar
+  // la contraseña para mutar (15 | 30 | 60; 0 = desactivado). Validado en el DTO
+  // (sin CHECK en BD, para poder forzar 1 min en pruebas de dev).
+  reauthTimeoutMinutes Int       @default(30) @map("reauth_timeout_minutes")
+  projectionCushion    Decimal   @default(0) @map("projection_cushion") @db.Decimal(12, 2) // Fase 8b-2: colchón mínimo (0 = sin colchón)
+  // Fase 12-2: apariencia (web y teléfono). Modo con CHECK en la BD; el acento lo valida el API
+  // contra ThemeAccent de contracts (la paleta crece sin migración). updated_at null = nunca guardada.
+  themeMode            String    @default("system") @map("theme_mode") @db.VarChar(10)
+  themeAccent          String    @default("indigo") @map("theme_accent") @db.VarChar(20)
+  appearanceUpdatedAt  DateTime? @map("appearance_updated_at")
+  suggestionsScannedAt DateTime? @map("suggestions_scanned_at") // Fase 12-3: última búsqueda de recurrentes
+  // Fase 13-2 (N-1): retraso progresivo por cuenta ante logins fallidos (independiente del
+  // límite por IP). Se resetea a 0 en el próximo login correcto; nunca bloquea permanentemente.
+  failedLoginCount     Int       @default(0) @map("failed_login_count")
+  failedLoginAt        DateTime? @map("failed_login_at")
+  createdAt            DateTime  @default(now()) @map("created_at")
+  updatedAt            DateTime  @updatedAt @map("updated_at")
+
+  sessions                    Session[]                    @relation("UserSessions")
+  recurringSuggestions        RecurringSuggestion[]        @relation("UserRecurringSuggestions") // Fase 12-3
+  statsKnownGaps              StatsKnownGap[]              @relation("UserStatsKnownGaps") // Fase 13-1
+  securityQuestions           SecurityQuestion[]
+  invitationCodesUsed         InvitationCode[]             @relation("UsedBy")
+  creditCards                 CreditCard[]                 @relation("UserCreditCards")
+  debitAccounts               DebitAccount[]               @relation("UserDebitAccounts")
+  debitTransactions           DebitTransaction[]           @relation("UserDebitTransactions")
+  monthlyPeriods              MonthlyPeriod[]              @relation("UserMonthlyPeriods")
+  notifications               ScheduledNotification[]      @relation("UserNotifications")
+  monthlySnapshots            MonthlySnapshot[]            @relation("UserMonthlySnapshots")
+  dailySnapshots              DailySnapshot[]              @relation("UserDailySnapshots")
+  dailyAccountBalances        DailyAccountBalance[]        @relation("UserDailyAccountBalances")
+  // Fix H1: las tablas de crédito cuelgan también del usuario para que borrar un
+  // usuario siga borrando todo lo suyo aunque sus FKs a la tarjeta sean NoAction.
+  creditCycles                CreditCycle[]                @relation("UserCreditCycles")
+  creditTransactions          CreditTransaction[]          @relation("UserCreditTransactions")
+  cashbackRedemptions         CashbackRedemption[]         @relation("UserCashbackRedemptions")
+  cashbackAdjustments         CashbackAdjustment[]         @relation("UserCashbackAdjustments")
+  creditAdjustments           CreditAdjustment[]           @relation("UserCreditAdjustments")
+  idempotencyKeys             IdempotencyKey[]             @relation("UserIdempotencyKeys")
+  recurringTemplates          RecurringTemplate[]          @relation("UserRecurringTemplates") // Fase 8a-1
+  clientErrors                ClientError[]                @relation("UserClientErrors") // Fix C1
+  budgetLimits                BudgetLimit[]                @relation("UserBudgetLimits") // Fase 8a-2
+  budgetOverrides             BudgetMonthOverride[]        @relation("UserBudgetOverrides")
+  budgetAlertsSent            BudgetAlertSent[]            @relation("UserBudgetAlertsSent")
+  plans                       Plan[]                       @relation("UserPlans") // Fase 8b-1
+  planContributions           PlanContribution[]           @relation("UserPlanContributions")
+  loans                       Loan[]                       @relation("UserLoans") // Fase 9-1
+  loansGiven                  LoanGiven[]                  @relation("UserLoansGiven") // Fase 9-2
+  termInvestments             TermInvestment[]             @relation("UserTermInvestments") // Fase 10a-1
+  properties                  Property[]                   @relation("UserProperties") // Fase 10a-2
+  propertyValuations          PropertyValuation[]          @relation("UserPropertyValuations")
+  rentalContracts             RentalContract[]             @relation("UserRentalContracts")
+  brokers                     Broker[]                     @relation("UserBrokers") // Fase 10b
+  instruments                 Instrument[]                 @relation("UserInstruments")
+  trades                      Trade[]                      @relation("UserTrades")
+  dividends                   Dividend[]                   @relation("UserDividends")
+  expectedDividendResolutions ExpectedDividendResolution[] @relation("UserExpectedDividends")
+  brokerCashMovements         BrokerCashMovement[]         @relation("UserBrokerCashMovements")
+  instrumentPrices            InstrumentPrice[]            @relation("UserInstrumentPrices")
+  loanPayments                LoanPayment[]                @relation("UserLoanPayments")
+  recurringOccurrences        RecurringOccurrence[]        @relation("UserRecurringOccurrences")
+  clients                     Client[]                     @relation("UserClients") // Fase 11-1
+  jobs                        Job[]                        @relation("UserJobs")
+  jobPayments                 JobPayment[]                 @relation("UserJobPayments")
+  jobRefunds                  JobRefund[]                  @relation("UserJobRefunds") // Fase 12-1
+  creditPaymentAllocations    CreditPaymentAllocation[]    @relation("UserCreditPaymentAllocations")
+  monthlyReconciliations      MonthlyReconciliation[]      @relation("UserMonthlyReconciliations")
+  loanGivenCollections        LoanGivenCollection[]        @relation("UserLoanGivenCollections")
+  notificationKeys            NotificationKey[]            @relation("UserNotificationKeys")
+
+  @@map("users")
+}
+
+model SecurityQuestion {
+  id            String   @id @default(uuid())
+  userId        String   @map("user_id")
+  questionIndex Int      @map("question_index") // índice 0-9 en SECURITY_QUESTIONS
+  answerHash    String   @map("answer_hash")
+  createdAt     DateTime @default(now()) @map("created_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, questionIndex])
+  @@index([userId])
+  @@map("security_questions")
+}
+
+// Configuración de la instancia (fila única id='default'). Fuente de verdad en
+// BD para zona horaria / moneda / locale, editable en runtime vía PATCH /config.
+model InstanceConfig {
+  id       String @id @default("default")
+  timezone String @default("America/Mexico_City")
+  currency String @default("MXN")
+  locale   String @default("es-MX")
+
+  @@map("instance_config")
+}
+
+model InvitationCode {
+  id        String    @id @default(uuid())
+  code      String    @unique
+  createdAt DateTime  @default(now()) @map("created_at")
+  usedAt    DateTime? @map("used_at")
+  usedBy    String?   @map("used_by")
+
+  usedByUser User? @relation("UsedBy", fields: [usedBy], references: [id], onDelete: SetNull)
+
+  @@map("invitation_codes")
+}
+
+model Session {
+  id                String     @id @default(uuid())
+  userId            String     @map("user_id")
+  tokenHash         String     @map("token_hash") @db.VarChar(255)
+  deviceType        DeviceType @map("device_type")
+  expiresAt         DateTime   @map("expires_at")
+  createdAt         DateTime   @default(now()) @map("created_at")
+  // Fase 3a — confirmación de contraseña tras inactividad (solo sesiones web).
+  lastActivityAt    DateTime   @default(now()) @map("last_activity_at")
+  reauthRequired    Boolean    @default(false) @map("reauth_required")
+  // Fase 4 — dispositivo (UUID del cliente): un login nuevo con el mismo device_id
+  // reemplaza la sesión anterior. Rotación del refresh token: el hash anterior se
+  // acepta 2 min tras rotar (respuesta perdida).
+  deviceId          String?    @map("device_id") @db.VarChar(64)
+  previousTokenHash String?    @map("previous_token_hash") @db.VarChar(255)
+  rotatedAt         DateTime?  @map("rotated_at")
+
+  user User @relation("UserSessions", fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([userId, deviceId])
+  @@index([expiresAt])
+  @@map("sessions")
+}
+
+// Fase 6-1 — idempotencia de los registros (cabecera Idempotency-Key en compra,
+// pago, gasto/depósito y traspaso). Se inserta en la MISMA transacción que la
+// operación y guarda la respuesta 2xx para repetirla. Retención 30 días (job 03:30).
+model IdempotencyKey {
+  id             String   @id @default(uuid())
+  userId         String   @map("user_id")
+  key            String   @db.Uuid
+  endpoint       String   @db.VarChar(200)
+  requestHash    String   @map("request_hash") @db.Char(64)
+  responseStatus Int      @map("response_status")
+  responseBody   Json     @map("response_body")
+  createdAt      DateTime @default(now()) @map("created_at")
+
+  user User @relation("UserIdempotencyKeys", fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, key])
+  @@index([createdAt])
+  @@map("idempotency_keys")
+}
+
+// ───────────────────────── CRÉDITO ───────────────────────────
+
+model CreditCard {
+  id                 String    @id @default(uuid())
+  userId             String    @map("user_id")
+  name               String    @db.VarChar(100)
+  cutOffDay          Int       @map("cut_off_day")
+  paymentDueDay      Int       @map("payment_due_day")
+  reminderDaysBefore Int       @map("reminder_days_before")
+  cashbackBalance    Decimal   @default(0) @map("cashback_balance") @db.Decimal(12, 2)
+  createdAt          DateTime  @default(now()) @map("created_at")
+  // Fix H1: una tarjeta con historial no se borra físicamente; se ARCHIVA.
+  archivedAt         DateTime? @map("archived_at")
+
+  user                User                      @relation("UserCreditCards", fields: [userId], references: [id], onDelete: Cascade)
+  cycles              CreditCycle[]             @relation("CardCycles")
+  transactions        CreditTransaction[]       @relation("CardTransactions")
+  redemptions         CashbackRedemption[]      @relation("CardRedemptions")
+  cashbackAdjustments CashbackAdjustment[]      @relation("CardCashbackAdjustments")
+  payments            DebitTransaction[]        @relation("CardPayments") // Fase 3c-2
+  adjustments         CreditAdjustment[]        @relation("CardAdjustments") // Fase 3c-4
+  recurringTemplates  RecurringTemplate[]       @relation("CardRecurringTemplates") // Fase 8a-1
+  paymentAllocations  CreditPaymentAllocation[] @relation("CardPaymentAllocations") // Fase 12-1
+
+  recurringSuggestions RecurringSuggestion[] @relation("CardRecurringSuggestions") // Fase 12-3
+
+  @@index([userId])
+  @@map("credit_cards")
+}
+
+model CreditCycle {
+  id           String      @id @default(uuid())
+  userId       String      @map("user_id") // Fix H1 (cascada desde users)
+  cardId       String      @map("card_id")
+  startDate    DateTime    @map("start_date") @db.Date
+  endDate      DateTime    @map("end_date") @db.Date
+  paymentDue   DateTime    @map("payment_due") @db.Date
+  totalCharged Decimal     @map("total_charged") @db.Decimal(12, 2)
+  totalPaid    Decimal     @map("total_paid") @db.Decimal(12, 2)
+  status       CycleStatus
+  closedAt     DateTime?   @map("closed_at")
+
+  user             User                      @relation("UserCreditCycles", fields: [userId], references: [id], onDelete: Cascade)
+  card             CreditCard                @relation("CardCycles", fields: [cardId], references: [id], onDelete: NoAction)
+  transactions     CreditTransaction[]       @relation("CycleTransactions")
+  adjustments      CreditAdjustment[]        @relation("CycleAdjustments") // Fase 3c-4
+  creditsApplied   CreditAdjustment[]        @relation("PreviousCycleAdjustments") // abonos aplicados a este ciclo cerrado
+  paymentsPrevious CreditPaymentAllocation[] @relation("PaymentAllocationsPrevious") // Fase 12-1
+  paymentsCurrent  CreditPaymentAllocation[] @relation("PaymentAllocationsCurrent")
+
+  @@index([cardId])
+  @@index([cardId, status])
+  @@index([userId])
+  @@map("credit_cycles")
+}
+
+model CreditTransaction {
+  id                    String               @id @default(uuid())
+  userId                String               @map("user_id") // Fix H1 (cascada desde users)
+  cardId                String               @map("card_id")
+  cycleId               String               @map("cycle_id")
+  amount                Decimal              @db.Decimal(12, 2)
+  description           String               @db.VarChar(255)
+  transactionDate       DateTime             @map("transaction_date") @db.Date
+  isInstallment         Boolean              @default(false) @map("is_installment")
+  totalInstallments     Int?                 @map("total_installments")
+  installmentsRemaining Int?                 @map("installments_remaining")
+  installmentAmount     Decimal?             @map("installment_amount") @db.Decimal(12, 2)
+  hasCashback           Boolean              @default(false) @map("has_cashback")
+  cashbackPercentage    Decimal?             @map("cashback_percentage") @db.Decimal(5, 2)
+  cashbackAmount        Decimal?             @map("cashback_amount") @db.Decimal(12, 2)
+  createdAt             DateTime             @default(now()) @map("created_at")
+  nearCutoffReviewed    Boolean              @default(false) @map("near_cutoff_reviewed")
+  category              TransactionCategory?
+  // Fase 8a-1: ocurrencia recurrente que la creó (da plantilla y fecha).
+  recurringOccurrenceId String?              @map("recurring_occurrence_id")
+  // Fase 10a-2: gasto ligado a un inmueble (con su categoría). NO ACTION.
+  propertyId            String?              @map("property_id")
+  // Fase 11-1: costo ligado a un trabajo. NO ACTION.
+  jobId                 String?              @map("job_id")
+
+  user                User                 @relation("UserCreditTransactions", fields: [userId], references: [id], onDelete: Cascade)
+  card                CreditCard           @relation("CardTransactions", fields: [cardId], references: [id], onDelete: NoAction)
+  cycle               CreditCycle          @relation("CycleTransactions", fields: [cycleId], references: [id], onDelete: NoAction)
+  recurringOccurrence RecurringOccurrence? @relation("OccurrenceCreditTransactions", fields: [recurringOccurrenceId], references: [id], onDelete: NoAction)
+  plansClosed         Plan[]               @relation("PlanCreditTransaction") // Fase 8b-1
+  property            Property?            @relation("PropertyCreditTransactions", fields: [propertyId], references: [id], onDelete: NoAction)
+  job                 Job?                 @relation("JobCreditTransactions", fields: [jobId], references: [id], onDelete: NoAction)
+
+  @@index([cardId])
+  @@index([cycleId])
+  @@index([cardId, nearCutoffReviewed])
+  // Fase 3b — feed de movimientos por tarjeta y fecha.
+  @@index([cardId, transactionDate])
+  @@index([userId])
+  @@index([recurringOccurrenceId])
+  @@index([propertyId])
+  @@index([jobId])
+  @@map("credit_transactions")
+}
+
+model CashbackRedemption {
+  id          String   @id @default(uuid())
+  userId      String   @map("user_id") // Fix H1 (cascada desde users)
+  cardId      String   @map("card_id")
+  amount      Decimal  @db.Decimal(12, 2)
+  description String   @db.VarChar(255)
+  redeemedAt  DateTime @default(now()) @map("redeemed_at")
+
+  user User       @relation("UserCashbackRedemptions", fields: [userId], references: [id], onDelete: Cascade)
+  card CreditCard @relation("CardRedemptions", fields: [cardId], references: [id], onDelete: NoAction)
+
+  @@index([userId])
+  @@map("cashback_redemptions")
+}
+
+// Ajuste manual de cashback (Fix R1): reconcilia el balance acumulado de la
+// tarjeta al valor real del banco. adjustmentAmount = newBalance −
+// previousBalance (puede ser negativo). Es una corrección contable auditable,
+// no un gasto ni un ingreso.
+// Fase 3c-4 — conciliación de la deuda real de una tarjeta con su banco. La
+// diferencia (saldo del banco − deuda de la app, sin cuotas futuras) queda como
+// un registro auditable e INMUTABLE (para corregir se concilia otra vez):
+//  - charge (cargo): suma al total del ciclo abierto (calculateCycleTotal).
+//  - credit (abono): se aplica como un pago sin dinero (registerPayment): primero
+//    a la deuda del ciclo anterior y el resto al abierto (total_paid).
+// Historial preservado: FK NO ACTION a tarjeta/ciclo y cascada desde users.
+model CreditAdjustment {
+  id              String                 @id @default(uuid())
+  userId          String                 @map("user_id")
+  cardId          String                 @map("card_id")
+  cycleId         String                 @map("cycle_id") // ciclo abierto al conciliar
+  kind            CreditAdjustmentKind
+  reason          CreditAdjustmentReason
+  amount          Decimal                @db.Decimal(12, 2) // siempre positivo
+  bankBalance     Decimal                @map("bank_balance") @db.Decimal(12, 2)
+  appBalance      Decimal                @map("app_balance") @db.Decimal(12, 2) // deuda de la app antes del ajuste
+  appliedPrevious Decimal                @default(0) @map("applied_previous") @db.Decimal(12, 2)
+  appliedCurrent  Decimal                @default(0) @map("applied_current") @db.Decimal(12, 2)
+  previousCycleId String?                @map("previous_cycle_id") // ciclo cerrado al que se aplicó un abono
+  note            String?                @db.VarChar(150)
+  adjustmentDate  DateTime               @map("adjustment_date") @db.Date
+  createdAt       DateTime               @default(now()) @map("created_at")
+
+  user          User         @relation("UserCreditAdjustments", fields: [userId], references: [id], onDelete: Cascade)
+  card          CreditCard   @relation("CardAdjustments", fields: [cardId], references: [id], onDelete: NoAction)
+  cycle         CreditCycle  @relation("CycleAdjustments", fields: [cycleId], references: [id], onDelete: NoAction)
+  previousCycle CreditCycle? @relation("PreviousCycleAdjustments", fields: [previousCycleId], references: [id], onDelete: NoAction)
+
+  @@index([cardId, adjustmentDate])
+  @@index([cycleId])
+  @@index([userId])
+  @@map("credit_adjustments")
+}
+
+model CashbackAdjustment {
+  id               String   @id @default(uuid())
+  userId           String   @map("user_id") // Fix H1 (cascada desde users)
+  cardId           String   @map("card_id")
+  previousBalance  Decimal  @map("previous_balance") @db.Decimal(12, 2)
+  newBalance       Decimal  @map("new_balance") @db.Decimal(12, 2)
+  adjustmentAmount Decimal  @map("adjustment_amount") @db.Decimal(12, 2)
+  note             String?  @db.VarChar(150)
+  createdAt        DateTime @default(now()) @map("created_at")
+
+  user User       @relation("UserCashbackAdjustments", fields: [userId], references: [id], onDelete: Cascade)
+  card CreditCard @relation("CardCashbackAdjustments", fields: [cardId], references: [id], onDelete: NoAction)
+
+  @@index([cardId])
+  @@index([userId])
+  @@map("cashback_adjustments")
+}
+
+// Snapshot mensual de patrimonio (Fix P1). Foto tomada el día 1 a las 00:01
+// (hora de la instancia), ANTES de los jobs de 00:05 (intereses y rollover): el interés
+// posteado el día 1 pertenece al mes que inicia. `debitTotal` = Σ de TODAS las
+// cuentas de débito (principales + sub-apartados). `netPosition` y
+// `creditDebtTotal` se guardan (dashboard futuro, no se muestran hoy) con la
+// misma fórmula de GET /api/summary; null en snapshots reconstruidos.
+model MonthlySnapshot {
+  id              String         @id @default(uuid())
+  userId          String         @map("user_id")
+  month           DateTime       @map("month") @db.Date
+  debitTotal      Decimal        @map("debit_total") @db.Decimal(12, 2)
+  netPosition     Decimal?       @map("net_position") @db.Decimal(12, 2)
+  creditDebtTotal Decimal?       @map("credit_debt_total") @db.Decimal(12, 2)
+  // Fase 10a-1: capital invertido a plazo el día 1 (NULL en fotos anteriores = 0).
+  termTotal       Decimal?       @map("term_total") @db.Decimal(12, 2)
+  // Fase 10a-2: patrimonio total del día 1 (NULL en fotos anteriores: sin recalcular la historia).
+  netWorth        Decimal?       @map("net_worth") @db.Decimal(12, 2)
+  source          SnapshotSource
+  capturedAt      DateTime       @default(now()) @map("captured_at")
+
+  user User @relation("UserMonthlySnapshots", fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, month])
+  @@index([userId])
+  @@map("monthly_snapshots")
+}
+
+// Fase 3b — Foto DIARIA de patrimonio. El job de 00:01 del día D guarda el
+// CIERRE del día D−1 (date = D−1), antes de los intereses de 00:05 (mismo
+// criterio que MonthlySnapshot). debit_total = Σ de TODAS las cuentas de débito
+// (principales + sub-apartados). credit_debt_total / net_position vienen de
+// SummaryService (misma fórmula que el dashboard) y son null en los días
+// reconstruidos (backfill) o rellenados tarde (catch-up → source=late).
+model DailySnapshot {
+  id              String         @id @default(uuid())
+  userId          String         @map("user_id")
+  date            DateTime       @db.Date
+  debitTotal      Decimal        @map("debit_total") @db.Decimal(12, 2)
+  creditDebtTotal Decimal?       @map("credit_debt_total") @db.Decimal(12, 2)
+  netPosition     Decimal?       @map("net_position") @db.Decimal(12, 2)
+  source          SnapshotSource
+  capturedAt      DateTime       @default(now()) @map("captured_at")
+
+  user User @relation("UserDailySnapshots", fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, date])
+  @@map("daily_snapshots")
+}
+
+// Fase 3b — Saldo de CIERRE diario por cuenta de débito. account_id SIN FK a
+// propósito: la historia sobrevive al borrado de la cuenta (los sub-apartados se
+// eliminan solos al quedar en 0, PF1). Por eso se capturan el nombre y el padre
+// en el momento de la foto: así una cuenta borrada sigue siendo identificable y
+// un sub-apartado se suma a su cuenta principal en las series.
+model DailyAccountBalance {
+  id              String   @id @default(uuid())
+  userId          String   @map("user_id")
+  accountId       String   @map("account_id")
+  accountName     String   @map("account_name") @db.VarChar(100)
+  parentAccountId String?  @map("parent_account_id")
+  date            DateTime @db.Date
+  balance         Decimal  @db.Decimal(12, 2)
+
+  user User @relation("UserDailyAccountBalances", fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([accountId, date])
+  @@index([userId, date])
+  @@map("daily_account_balances")
+}
+
+// ───────────────────────── DÉBITO ────────────────────────────
+
+model DebitAccount {
+  id             String      @id @default(uuid())
+  userId         String      @map("user_id")
+  name           String      @db.VarChar(100)
+  type           AccountType
+  currentBalance Decimal     @map("current_balance") @db.Decimal(12, 2)
+  isSubAccount   Boolean     @default(false) @map("is_sub_account")
+  parentId       String?     @map("parent_id")
+  createdAt      DateTime    @default(now()) @map("created_at")
+  updatedAt      DateTime    @updatedAt @map("updated_at")
+  // Fix H1: una cuenta con historial no se borra físicamente; se ARCHIVA (y su
+  // sub-apartado con ella). Los sub-apartados vacíos NO se archivan: quedan en 0.
+  archivedAt     DateTime?   @map("archived_at")
+
+  user             User                    @relation("UserDebitAccounts", fields: [userId], references: [id], onDelete: Cascade)
+  parent           DebitAccount?           @relation("AccountHierarchy", fields: [parentId], references: [id], onDelete: SetNull)
+  children         DebitAccount[]          @relation("AccountHierarchy")
+  investmentConfig InvestmentConfig?       @relation("AccountInvestmentConfig")
+  transactions     DebitTransaction[]      @relation("AccountTransactions")
+  reconciliations  MonthlyReconciliation[] @relation("AccountReconciliations")
+  recurringFrom    RecurringTemplate[]     @relation("AccountRecurringTemplates") // Fase 8a-1
+  recurringTo      RecurringTemplate[]     @relation("AccountRecurringTransferTo")
+
+  loans                Loan[]                @relation("AccountLoans") // Fase 9-1
+  loansGiven           LoanGiven[]           @relation("AccountLoansGiven") // Fase 9-2
+  termInvestments      TermInvestment[]      @relation("AccountTermInvestments") // Fase 10a-1 (origen)
+  termPayouts          TermInvestment[]      @relation("AccountTermPayouts") // Fase 10a-1 (destino al cerrar)
+  loanGivenCollections LoanGivenCollection[] @relation("AccountLoanGivenCollections")
+  propertySales        Property[]            @relation("AccountPropertySales") // Fase 10a-2 (destino de la venta)
+  propertyPurchases    Property[]            @relation("AccountPropertyPurchases") // Fase 10a-2 (origen del enganche)
+  rentalContracts      RentalContract[]      @relation("AccountRentalContracts") // Fase 10a-2 (cuenta fija de la renta)
+  brokerCashMovements  BrokerCashMovement[]  @relation("AccountBrokerCashMovements") // Fase 10b (cuenta del banco)
+  jobPayments          JobPayment[]          @relation("AccountJobPayments") // Fase 11-1 (cuenta del cobro)
+  jobRefunds           JobRefund[]           @relation("AccountJobRefunds") // Fase 12-1 (cuenta de la devolución)
+
+  recurringSuggestions RecurringSuggestion[] @relation("AccountRecurringSuggestions") // Fase 12-3
+
+  @@index([userId])
+  @@index([userId, isSubAccount])
+  @@index([parentId])
+  @@map("debit_accounts")
+}
+
+model InvestmentConfig {
+  id               String           @id @default(uuid())
+  accountId        String           @unique @map("account_id")
+  annualRate       Decimal          @map("annual_rate") @db.Decimal(6, 4)
+  paymentFrequency PaymentFrequency @map("payment_frequency")
+  weekdaysOnly     Boolean          @default(false) @map("weekdays_only")
+  capAmount        Decimal?         @map("cap_amount") @db.Decimal(12, 2)
+  createdAt        DateTime         @default(now()) @map("created_at")
+  updatedAt        DateTime         @updatedAt @map("updated_at")
+
+  account DebitAccount @relation("AccountInvestmentConfig", fields: [accountId], references: [id], onDelete: Cascade)
+
+  @@map("investment_configs")
+}
+
+model DebitTransaction {
+  id                    String               @id @default(uuid())
+  accountId             String               @map("account_id")
+  userId                String               @map("user_id")
+  type                  DebitTxType
+  amount                Decimal              @db.Decimal(12, 2)
+  description           String               @db.VarChar(255)
+  transactionDate       DateTime             @map("transaction_date") @db.Date
+  transferCounterpartId String?              @map("transfer_counterpart_id")
+  createdAt             DateTime             @default(now()) @map("created_at")
+  // Fix H1: agrupa las filas de UNA operación que afecta a varias cuentas
+  // (retiro que drena sub + principal, traspaso, depósito/interés dividido por
+  // tope). Null en operaciones de una sola fila y en el histórico anterior.
+  operationId           String?              @map("operation_id") @db.Uuid
+  // Fase 3c-2: pago de tarjeta (type = credit_payment) → tarjeta pagada. Todas las
+  // filas del pago (PF1: sub + principal) la llevan. Pagos anteriores: NULL.
+  creditCardId          String?              @map("credit_card_id")
+  // Fase 7a-1: categoría de gasto (solo type = expense) o de ingreso (solo
+  // type = deposit); CHECK debit_transactions_category_type_chk en la migración.
+  // Todas las filas de una operación llevan la misma.
+  category              TransactionCategory?
+  incomeCategory        IncomeCategory?      @map("income_category")
+  // Fase 8a-1: ocurrencia recurrente que la creó (todas las partes de la operación).
+  recurringOccurrenceId String?              @map("recurring_occurrence_id")
+  // Fase 10a-1: inversión a plazo de la fila (apertura, capital y rendimiento). Vincula
+  // y evita el doble conteo en la proyección. NO ACTION.
+  termInvestmentId      String?              @map("term_investment_id")
+  // Fase 10a-2: inmueble (gasto ligado, renta, compra/venta y depósitos) y contrato de renta
+  // (renta y depósitos en garantía). NO ACTION.
+  propertyId            String?              @map("property_id")
+  rentalContractId      String?              @map("rental_contract_id")
+  // Fase 10b: casa de bolsa (depósito, retiro y su parte de rendimiento `interest`). NO ACTION.
+  brokerId              String?              @map("broker_id")
+  // Fase 11-1: trabajo (cobro o costo ligado) y, en el cobro, su registro con el desglose. NO ACTION.
+  jobId                 String?              @map("job_id")
+  jobPaymentId          String?              @map("job_payment_id")
+  // Fase 12-1: anulación → fila PRINCIPAL de la operación anulada (todas las filas de la anulación
+  // la llevan; comparten su propio operation_id). NO ACTION. Devolución → su registro (job_refunds).
+  reversalOf            String?              @map("reversal_of")
+  jobRefundId           String?              @map("job_refund_id")
+
+  // Fix H1: NoAction (no Cascade): una cuenta con movimientos no se puede borrar
+  // físicamente. NoAction (no Restrict) para que la cascada desde users siga
+  // funcionando: se comprueba al final de la sentencia, no a mitad de la cascada.
+  account             DebitAccount         @relation("AccountTransactions", fields: [accountId], references: [id], onDelete: NoAction)
+  user                User                 @relation("UserDebitTransactions", fields: [userId], references: [id], onDelete: Cascade)
+  // NO ACTION (historial preservado, como Fix H1): la tarjeta se archiva, no se borra.
+  creditCard          CreditCard?          @relation("CardPayments", fields: [creditCardId], references: [id], onDelete: NoAction)
+  recurringOccurrence RecurringOccurrence? @relation("OccurrenceDebitTransactions", fields: [recurringOccurrenceId], references: [id], onDelete: NoAction)
+  plansClosed         Plan[]               @relation("PlanDebitTransaction") // Fase 8b-1
+  termInvestment      TermInvestment?      @relation("TermInvestmentTransactions", fields: [termInvestmentId], references: [id], onDelete: NoAction)
+  property            Property?            @relation("PropertyDebitTransactions", fields: [propertyId], references: [id], onDelete: NoAction)
+  rentalContract      RentalContract?      @relation("RentalContractTransactions", fields: [rentalContractId], references: [id], onDelete: NoAction)
+  broker              Broker?              @relation("BrokerDebitTransactions", fields: [brokerId], references: [id], onDelete: NoAction)
+  job                 Job?                 @relation("JobDebitTransactions", fields: [jobId], references: [id], onDelete: NoAction)
+  jobPayment          JobPayment?          @relation("JobPaymentDebitTransactions", fields: [jobPaymentId], references: [id], onDelete: NoAction)
+  reversed            DebitTransaction?    @relation("DebitReversals", fields: [reversalOf], references: [id], onDelete: NoAction)
+  reversals           DebitTransaction[]   @relation("DebitReversals")
+  jobRefund           JobRefund?           @relation("JobRefundDebitTransactions", fields: [jobRefundId], references: [id], onDelete: NoAction)
+
+  @@index([accountId])
+  @@index([accountId, transactionDate])
+  @@index([creditCardId, transactionDate])
+  // Fase 3b — feed de movimientos: por usuario y fecha, y colapso de traspasos.
+  @@index([userId, transactionDate, createdAt])
+  @@index([transferCounterpartId])
+  @@index([termInvestmentId])
+  @@index([propertyId])
+  @@index([rentalContractId])
+  @@index([brokerId])
+  @@index([jobId])
+  @@index([jobPaymentId])
+  @@index([reversalOf])
+  @@index([jobRefundId])
+  @@index([operationId])
+  @@index([recurringOccurrenceId])
+  @@map("debit_transactions")
+}
+
+// ──────────────────── CORTE MENSUAL ──────────────────────────
+
+model MonthlyPeriod {
+  id          String       @id @default(uuid())
+  userId      String       @map("user_id")
+  periodMonth Int          @map("period_month")
+  periodYear  Int          @map("period_year")
+  startDate   DateTime     @map("start_date") @db.Date
+  endDate     DateTime?    @map("end_date") @db.Date
+  status      PeriodStatus
+  closedAt    DateTime?    @map("closed_at")
+
+  user            User                    @relation("UserMonthlyPeriods", fields: [userId], references: [id], onDelete: Cascade)
+  reconciliations MonthlyReconciliation[] @relation("PeriodReconciliations")
+
+  @@map("monthly_periods")
+}
+
+model MonthlyReconciliation {
+  id                String          @id @default(uuid())
+  // Fase 12-1: cuelga también del usuario (cascada directa): borrar un usuario con cortes ya no
+  // choca con la FK NO ACTION a la cuenta. Un trigger la llena desde el periodo si viene vacía
+  // (compatibilidad con un rollback a < v1.25.0).
+  userId            String          @map("user_id")
+  periodId          String          @map("period_id")
+  accountId         String          @map("account_id")
+  calculatedBalance Decimal         @map("calculated_balance") @db.Decimal(12, 2)
+  reportedBalance   Decimal         @map("reported_balance") @db.Decimal(12, 2)
+  difference        Decimal         @db.Decimal(12, 2)
+  differenceType    DifferenceType? @map("difference_type")
+  notes             String?         @db.VarChar(255)
+  createdAt         DateTime        @default(now()) @map("created_at")
+
+  user    User          @relation("UserMonthlyReconciliations", fields: [userId], references: [id], onDelete: Cascade)
+  period  MonthlyPeriod @relation("PeriodReconciliations", fields: [periodId], references: [id], onDelete: Cascade)
+  account DebitAccount  @relation("AccountReconciliations", fields: [accountId], references: [id], onDelete: NoAction)
+
+  @@index([userId])
+  @@map("monthly_reconciliation")
+}
+
+// ──────────────────── NOTIFICACIONES ─────────────────────────
+
+model ScheduledNotification {
+  id            String           @id @default(uuid())
+  userId        String           @map("user_id")
+  type          NotificationType
+  title         String           @db.VarChar(100)
+  message       String           @db.Text
+  scheduledFor  DateTime         @map("scheduled_for")
+  sentAt        DateTime?        @map("sent_at")
+  readAt        DateTime?        @map("read_at")
+  referenceId   String?          @map("reference_id")
+  referenceType String?          @map("reference_type") @db.VarChar(50)
+  createdAt     DateTime         @default(now()) @map("created_at")
+
+  user User @relation("UserNotifications", fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([userId, readAt])
+  @@map("scheduled_notifications")
+}
+
+// Fase 12-1 — registro de alertas ENVIADAS (usuario + tipo + referencia). Las comprobaciones de
+// "ya se avisó" lo consultan a él y no a las alertas: así se pueden borrar las leídas viejas
+// (se conservan 30) sin que el job las vuelva a mandar.
+model NotificationKey {
+  userId      String           @map("user_id")
+  type        NotificationType
+  referenceId String           @map("reference_id")
+  lastSentAt  DateTime         @default(now()) @map("last_sent_at")
+
+  user User @relation("UserNotificationKeys", fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([userId, type, referenceId])
+  @@map("notification_keys")
+}
+
+// ──────────────── RECURRENTES (Fase 8a-1) ────────────────
+// Plantilla. Cuenta/tarjeta con FK NO ACTION (historial preservado: se archivan,
+// no se borran); CHECKs por tipo y de modo en la migración. Se archiva
+// (archived_at) si ya tiene ocurrencias; sin historial se borra.
+model RecurringTemplate {
+  id                 String               @id @default(uuid())
+  userId             String               @map("user_id")
+  kind               RecurringKind
+  accountId          String?              @map("account_id") // débito / origen del traspaso
+  toAccountId        String?              @map("to_account_id") // destino del traspaso
+  cardId             String?              @map("card_id") // compra con tarjeta
+  planId             String?              @map("plan_id") // Fase 8b-1: aportación a meta
+  loanId             String?              @map("loan_id") // Fase 9-1: pago de préstamo
+  rentalContractId   String?              @map("rental_contract_id") // Fase 10a-2: renta (depósito, siempre confirmar)
+  description        String               @db.VarChar(255)
+  amount             Decimal?             @db.Decimal(12, 2) // null = monto variable
+  category           TransactionCategory? // gasto / compra
+  incomeCategory     IncomeCategory?      @map("income_category") // depósito
+  cashbackPercentage Decimal?             @map("cashback_percentage") @db.Decimal(5, 2) // compra con cashback
+  frequency          RecurringFrequency
+  intervalMonths     Int?                 @map("interval_months") // every_n_months (≥ 2)
+  startDate          DateTime             @map("start_date") @db.Date
+  endType            RecurringEndType     @default(none) @map("end_type")
+  endDate            DateTime?            @map("end_date") @db.Date
+  maxOccurrences     Int?                 @map("max_occurrences")
+  mode               RecurringMode        @default(confirm)
+  status             RecurringStatus      @default(active)
+  pausedReason       String?              @map("paused_reason") @db.VarChar(200)
+  // Última fecha ya procesada por el generador (recuperación de días faltantes).
+  generatedThrough   DateTime?            @map("generated_through") @db.Date
+  archivedAt         DateTime?            @map("archived_at")
+  createdAt          DateTime             @default(now()) @map("created_at")
+  updatedAt          DateTime             @updatedAt @map("updated_at")
+
+  user           User                  @relation("UserRecurringTemplates", fields: [userId], references: [id], onDelete: Cascade)
+  account        DebitAccount?         @relation("AccountRecurringTemplates", fields: [accountId], references: [id], onDelete: NoAction)
+  toAccount      DebitAccount?         @relation("AccountRecurringTransferTo", fields: [toAccountId], references: [id], onDelete: NoAction)
+  card           CreditCard?           @relation("CardRecurringTemplates", fields: [cardId], references: [id], onDelete: NoAction)
+  plan           Plan?                 @relation("PlanRecurringTemplates", fields: [planId], references: [id], onDelete: NoAction)
+  loan           Loan?                 @relation("LoanRecurringTemplates", fields: [loanId], references: [id], onDelete: NoAction)
+  rentalContract RentalContract?       @relation("RentalContractTemplates", fields: [rentalContractId], references: [id], onDelete: NoAction)
+  occurrences    RecurringOccurrence[] @relation("TemplateOccurrences")
+
+  @@index([userId, status])
+  @@index([accountId])
+  @@index([toAccountId])
+  @@index([cardId])
+  @@index([planId])
+  @@index([loanId])
+  @@index([rentalContractId])
+  @@map("recurring_templates")
+}
+
+// Ocurrencia: una por (plantilla, fecha). Estados: por_confirmar → confirmada |
+// omitida | registrada_auto. Un automático que falla queda por_confirmar con el
+// motivo. El movimiento la referencia (recurring_occurrence_id).
+model RecurringOccurrence {
+  id             String           @id @default(uuid())
+  userId         String           @map("user_id")
+  templateId     String           @map("template_id")
+  dueDate        DateTime         @map("due_date") @db.Date
+  status         OccurrenceStatus @default(por_confirmar)
+  amount         Decimal?         @db.Decimal(12, 2) // monto final registrado
+  movementDate   DateTime?        @map("movement_date") @db.Date // fecha del movimiento (editable al confirmar)
+  resolvedAt     DateTime?        @map("resolved_at")
+  failureCode    String?          @map("failure_code") @db.VarChar(40)
+  failureMessage String?          @map("failure_message") @db.VarChar(255)
+  createdAt      DateTime         @default(now()) @map("created_at")
+
+  user               User                @relation("UserRecurringOccurrences", fields: [userId], references: [id], onDelete: Cascade)
+  template           RecurringTemplate   @relation("TemplateOccurrences", fields: [templateId], references: [id], onDelete: NoAction)
+  creditTransactions CreditTransaction[] @relation("OccurrenceCreditTransactions")
+  debitTransactions  DebitTransaction[]  @relation("OccurrenceDebitTransactions")
+  planContributions  PlanContribution[]  @relation("OccurrencePlanContributions")
+  loanPayments       LoanPayment[]       @relation("OccurrenceLoanPayments")
+
+  @@unique([templateId, dueDate])
+  @@index([userId, status])
+  @@map("recurring_occurrences")
+}
+
+// Fix C1 — errores de los clientes (APK). Retención 90 días y tope por usuario
+// (limpieza en el job de 03:30). Sin datos financieros: el cliente limpia el texto.
+model ClientError {
+  id             String   @id @default(uuid())
+  userId         String   @map("user_id")
+  clientId       String   @map("client_id") @db.Uuid
+  occurredAt     DateTime @map("occurred_at") @db.Timestamptz(3)
+  receivedAt     DateTime @default(now()) @map("received_at") @db.Timestamptz(3)
+  message        String   @db.VarChar(500)
+  stack          String?  @db.VarChar(4000)
+  componentStack String?  @map("component_stack") @db.VarChar(2000)
+  screen         String?  @db.VarChar(200)
+  appVersion     String   @map("app_version") @db.VarChar(20)
+  platform       String   @db.VarChar(10)
+  fatal          Boolean  @default(false)
+  source         String   @db.VarChar(10)
+
+  user User @relation("UserClientErrors", fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, clientId])
+  @@index([userId, occurredAt(sort: Desc)])
+  @@index([receivedAt])
+  @@map("client_errors")
+}
+
+// ──────────────── PRESUPUESTO (Fase 8a-2) ────────────────
+// `key` = categoría de gasto (TransactionCategory) o 'GLOBAL' (CHECK en la
+// migración); "Sin categoría" no tiene límite propio pero cuenta para el global.
+// Límite base VERSIONADO: cada cambio rige desde el mes en curso (`from_month`,
+// día 1); los meses pasados conservan el suyo. amount null = sin límite desde ahí.
+model BudgetLimit {
+  id        String   @id @default(uuid())
+  userId    String   @map("user_id")
+  key       String   @db.VarChar(40)
+  fromMonth DateTime @map("from_month") @db.Date
+  amount    Decimal? @db.Decimal(12, 2)
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  user User @relation("UserBudgetLimits", fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, key, fromMonth])
+  @@map("budget_limits")
+}
+
+// Ajuste de UN mes (sin acumular): reemplaza al base solo en ese mes.
+model BudgetMonthOverride {
+  id        String   @id @default(uuid())
+  userId    String   @map("user_id")
+  key       String   @db.VarChar(40)
+  month     DateTime @db.Date // día 1
+  amount    Decimal  @db.Decimal(12, 2)
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  user User @relation("UserBudgetOverrides", fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, key, month])
+  @@map("budget_month_overrides")
+}
+
+// Umbrales ya avisados: una sola vez por (mes, key, nivel).
+model BudgetAlertSent {
+  id        String   @id @default(uuid())
+  userId    String   @map("user_id")
+  month     DateTime @db.Date
+  key       String   @db.VarChar(40)
+  level     String   @db.VarChar(8) // p80 | p100 | over
+  createdAt DateTime @default(now()) @map("created_at")
+
+  user User @relation("UserBudgetAlertsSent", fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, month, key, level])
+  @@map("budget_alerts_sent")
+}
+
+// ──────────────── METAS Y COMPRAS PLANIFICADAS (Fase 8b-1) ────────────────
+// Apartados VIRTUALES: el dinero no se mueve. Avance = Σ aportaciones (con
+// signo). "Disponible sin comprometer" = saldo de débito − Σ apartado de los
+// planes ACTIVOS. Un plan con aportaciones nunca se borra (se cancela). Al
+// cerrarse una compra se vincula al movimiento real (SET NULL si se borra).
+enum PlanKind {
+  saving
+  purchase
+}
+
+enum PlanStatus {
+  active
+  done
+  cancelled
+}
+
+model Plan {
+  id                  String     @id @default(uuid())
+  userId              String     @map("user_id")
+  kind                PlanKind
+  name                String     @db.VarChar(120)
+  targetAmount        Decimal    @map("target_amount") @db.Decimal(12, 2)
+  targetDate          DateTime?  @map("target_date") @db.Date
+  priority            Int        @default(0)
+  status              PlanStatus @default(active)
+  note                String?    @db.VarChar(500)
+  creditTransactionId String?    @map("credit_transaction_id")
+  debitTransactionId  String?    @map("debit_transaction_id")
+  completedAt         DateTime?  @map("completed_at")
+  cancelledAt         DateTime?  @map("cancelled_at")
+  createdAt           DateTime   @default(now()) @map("created_at")
+  updatedAt           DateTime   @updatedAt @map("updated_at")
+
+  user              User                @relation("UserPlans", fields: [userId], references: [id], onDelete: Cascade)
+  creditTransaction CreditTransaction?  @relation("PlanCreditTransaction", fields: [creditTransactionId], references: [id], onDelete: SetNull)
+  debitTransaction  DebitTransaction?   @relation("PlanDebitTransaction", fields: [debitTransactionId], references: [id], onDelete: SetNull)
+  contributions     PlanContribution[]  @relation("PlanContributions")
+  templates         RecurringTemplate[] @relation("PlanRecurringTemplates")
+
+  @@index([userId, status, priority])
+  @@map("plans")
+}
+
+model PlanContribution {
+  id                    String   @id @default(uuid())
+  userId                String   @map("user_id")
+  planId                String   @map("plan_id")
+  date                  DateTime @db.Date
+  amount                Decimal  @db.Decimal(12, 2) // + aportación, − retiro
+  note                  String?  @db.VarChar(255)
+  recurringOccurrenceId String?  @map("recurring_occurrence_id")
+  createdAt             DateTime @default(now()) @map("created_at")
+
+  user       User                 @relation("UserPlanContributions", fields: [userId], references: [id], onDelete: Cascade)
+  plan       Plan                 @relation("PlanContributions", fields: [planId], references: [id], onDelete: NoAction)
+  occurrence RecurringOccurrence? @relation("OccurrencePlanContributions", fields: [recurringOccurrenceId], references: [id], onDelete: NoAction)
+
+  @@index([planId, date])
+  @@index([recurringOccurrenceId])
+  @@map("plan_contributions")
+}
+
+// ──────────────── PRÉSTAMOS RECIBIDOS (Fase 9-1) ────────────────
+// Tasa fija, amortización francesa con CUOTA TOTAL fija (IVA incluido cuando
+// aplica: el interés + IVA del periodo = saldo × i × 1.16). Pagos con el motor de
+// recurrentes (siempre con confirmación). La tabla se regenera SOLO en sus filas
+// pendientes (abono extra o conciliación); las pagadas no se tocan. Capital,
+// desembolso y abonos NO son ingreso ni gasto; interés + IVA sí (Comisiones e
+// intereses). La posición neta NO incluye préstamos (indicador aparte).
+enum LoanKind {
+  personal
+  auto
+  mortgage
+  payroll
+  informal
+}
+
+enum LoanFrequency {
+  monthly
+  semimonthly
+}
+
+enum LoanStatus {
+  active
+  paid_off
+}
+
+model Loan {
+  id                   String        @id @default(uuid())
+  userId               String        @map("user_id")
+  kind                 LoanKind
+  lender               String        @db.VarChar(120)
+  principal            Decimal       @db.Decimal(12, 2)
+  annualRate           Decimal       @map("annual_rate") @db.Decimal(7, 4) // % anual (p. ej. 24.5000)
+  termPayments         Int           @map("term_payments")
+  frequency            LoanFrequency
+  vatOnInterest        Boolean       @map("vat_on_interest")
+  firstPaymentDate     DateTime      @map("first_payment_date") @db.Date
+  disbursementDate     DateTime      @map("disbursement_date") @db.Date
+  accountId            String        @map("account_id") // de donde salen los pagos (y entra el desembolso, si se registra)
+  registerDisbursement Boolean       @map("register_disbursement")
+  status               LoanStatus    @default(active)
+  note                 String?       @db.VarChar(500)
+  paidOffAt            DateTime?     @map("paid_off_at")
+  propertyId           String?       @map("property_id") // Fase 10a-2: inmueble que garantiza (hipoteca). NO ACTION.
+  createdAt            DateTime      @default(now()) @map("created_at")
+  updatedAt            DateTime      @updatedAt @map("updated_at")
+
+  user            User                 @relation("UserLoans", fields: [userId], references: [id], onDelete: Cascade)
+  account         DebitAccount         @relation("AccountLoans", fields: [accountId], references: [id], onDelete: NoAction)
+  schedule        LoanScheduleRow[]    @relation("LoanSchedule")
+  payments        LoanPayment[]        @relation("LoanPayments")
+  prepayments     LoanPrepayment[]     @relation("LoanPrepayments")
+  reconciliations LoanReconciliation[] @relation("LoanReconciliations")
+  templates       RecurringTemplate[]  @relation("LoanRecurringTemplates")
+  property        Property?            @relation("PropertyLoans", fields: [propertyId], references: [id], onDelete: NoAction)
+
+  @@index([userId, status])
+  @@index([propertyId])
+  @@map("loans")
+}
+
+model LoanScheduleRow {
+  id        String   @id @default(uuid())
+  loanId    String   @map("loan_id")
+  number    Int // 1..n (continúa tras regenerar)
+  dueDate   DateTime @map("due_date") @db.Date
+  payment   Decimal  @db.Decimal(12, 2) // total del periodo (capital + interés + IVA)
+  principal Decimal  @db.Decimal(12, 2)
+  interest  Decimal  @db.Decimal(12, 2)
+  vat       Decimal  @db.Decimal(12, 2)
+  balance   Decimal  @db.Decimal(12, 2) // saldo tras el pago
+  paid      Boolean  @default(false)
+
+  loan        Loan         @relation("LoanSchedule", fields: [loanId], references: [id], onDelete: Cascade)
+  loanPayment LoanPayment? @relation("ScheduleRowPayment")
+
+  @@unique([loanId, number])
+  @@unique([loanId, dueDate])
+  @@map("loan_schedule")
+}
+
+model LoanPayment {
+  id                    String   @id @default(uuid())
+  userId                String   @map("user_id")
+  loanId                String   @map("loan_id")
+  scheduleRowId         String?  @unique @map("schedule_row_id")
+  date                  DateTime @db.Date
+  amount                Decimal  @db.Decimal(12, 2)
+  principal             Decimal  @db.Decimal(12, 2)
+  interest              Decimal  @db.Decimal(12, 2)
+  vat                   Decimal  @db.Decimal(12, 2)
+  debitTransactionId    String   @map("debit_transaction_id") // fila principal del movimiento
+  operationId           String?  @map("operation_id") @db.Uuid
+  recurringOccurrenceId String?  @map("recurring_occurrence_id")
+  createdAt             DateTime @default(now()) @map("created_at")
+
+  user        User                 @relation("UserLoanPayments", fields: [userId], references: [id], onDelete: Cascade)
+  loan        Loan                 @relation("LoanPayments", fields: [loanId], references: [id], onDelete: NoAction)
+  scheduleRow LoanScheduleRow?     @relation("ScheduleRowPayment", fields: [scheduleRowId], references: [id], onDelete: NoAction)
+  occurrence  RecurringOccurrence? @relation("OccurrenceLoanPayments", fields: [recurringOccurrenceId], references: [id], onDelete: NoAction)
+
+  @@index([userId, date])
+  @@index([loanId])
+  @@map("loan_payments")
+}
+
+model LoanPrepayment {
+  id                 String   @id @default(uuid())
+  loanId             String   @map("loan_id")
+  date               DateTime @db.Date
+  amount             Decimal  @db.Decimal(12, 2)
+  mode               String   @db.VarChar(16) // reduce_term | reduce_payment
+  debitTransactionId String   @map("debit_transaction_id")
+  operationId        String?  @map("operation_id") @db.Uuid
+  createdAt          DateTime @default(now()) @map("created_at")
+
+  loan Loan @relation("LoanPrepayments", fields: [loanId], references: [id], onDelete: Cascade)
+
+  @@index([loanId])
+  @@map("loan_prepayments")
+}
+
+model LoanReconciliation {
+  id          String   @id @default(uuid())
+  loanId      String   @map("loan_id")
+  date        DateTime @db.Date
+  bankBalance Decimal  @map("bank_balance") @db.Decimal(12, 2)
+  appBalance  Decimal  @map("app_balance") @db.Decimal(12, 2)
+  difference  Decimal  @db.Decimal(12, 2) // banco − app
+  adopted     Boolean // true: el saldo del banco pasó a ser el pendiente (tabla regenerada)
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  loan Loan @relation("LoanReconciliations", fields: [loanId], references: [id], onDelete: Cascade)
+
+  @@index([loanId])
+  @@map("loan_reconciliations")
+}
+
+// ─────────────────────────────────────────────────────────────────────────
+// Fase 9-2 — préstamos OTORGADOS (dinero que prestaste). Salida `loan_given` y
+// cobros `loan_collection`: no son gasto ni ingreso. Cancelar guarda el monto no
+// recuperado (`written_off`) sin movimiento; nunca se borra.
+// ─────────────────────────────────────────────────────────────────────────
+
+enum LoanGivenStatus {
+  active
+  collected
+  cancelled
+}
+
+model LoanGiven {
+  id                 String          @id @default(uuid())
+  userId             String          @map("user_id")
+  borrower           String          @db.VarChar(120)
+  principal          Decimal         @db.Decimal(12, 2)
+  date               DateTime        @db.Date
+  accountId          String          @map("account_id") // cuenta de origen
+  debitTransactionId String          @map("debit_transaction_id") // fila principal de la salida
+  operationId        String?         @map("operation_id") @db.Uuid
+  note               String?         @db.VarChar(500)
+  status             LoanGivenStatus @default(active)
+  writtenOff         Decimal?        @map("written_off") @db.Decimal(12, 2) // no recuperado (solo cancelado)
+  collectedAt        DateTime?       @map("collected_at")
+  cancelledAt        DateTime?       @map("cancelled_at")
+  createdAt          DateTime        @default(now()) @map("created_at")
+  updatedAt          DateTime        @updatedAt @map("updated_at")
+
+  user        User                  @relation("UserLoansGiven", fields: [userId], references: [id], onDelete: Cascade)
+  account     DebitAccount          @relation("AccountLoansGiven", fields: [accountId], references: [id], onDelete: NoAction)
+  collections LoanGivenCollection[] @relation("LoanGivenCollections")
+
+  @@index([userId, status])
+  @@map("loans_given")
+}
+
+model LoanGivenCollection {
+  id                 String   @id @default(uuid())
+  // Fase 12-1: cascada directa desde users (como monthly_reconciliation): la FK NO ACTION a la
+  // cuenta fallaba al borrar el usuario. Un trigger la llena desde el préstamo si viene vacía.
+  userId             String   @map("user_id")
+  loanGivenId        String   @map("loan_given_id")
+  date               DateTime @db.Date
+  amount             Decimal  @db.Decimal(12, 2)
+  accountId          String   @map("account_id") // cuenta destino
+  debitTransactionId String   @map("debit_transaction_id")
+  operationId        String?  @map("operation_id") @db.Uuid
+  createdAt          DateTime @default(now()) @map("created_at")
+
+  user    User         @relation("UserLoanGivenCollections", fields: [userId], references: [id], onDelete: Cascade)
+  loan    LoanGiven    @relation("LoanGivenCollections", fields: [loanGivenId], references: [id], onDelete: Cascade)
+  account DebitAccount @relation("AccountLoanGivenCollections", fields: [accountId], references: [id], onDelete: NoAction)
+
+  @@index([loanGivenId])
+  @@index([userId])
+  @@map("loan_given_collections")
+}
+
+// ──────────────── INVERSIONES A PLAZO (Fase 10a-1) ────────────────
+// Nivel "a plazo" de la liquidez. El devengado y el ISR se ESTIMAN al vuelo
+// (investments/term-calc.ts); al cerrar manda el monto REAL recibido. Nunca se
+// borra si tiene movimientos. CHECKs en la migración.
+enum TermInvestmentType {
+  AL_VENCIMIENTO // plazo fijo / pagaré: P·r·d/base
+  DESCUENTO // CETES: títulos × VN − precio pagado
+}
+
+enum TermInvestmentStatus {
+  active // vigente (incluye "vencida sin registrar" si ya pasó la fecha)
+  matured // vencida y registrada (también la que se reinvirtió)
+  withdrawn // retiro anticipado
+}
+
+model TermInvestment {
+  id               String               @id @default(uuid())
+  userId           String               @map("user_id")
+  institution      String               @db.VarChar(120)
+  name             String?              @db.VarChar(120)
+  type             TermInvestmentType
+  amount           Decimal              @db.Decimal(12, 2) // salió de la cuenta (CETES: precio pagado)
+  titles           Int? // solo DESCUENTO
+  faceValue        Decimal?             @map("face_value") @db.Decimal(12, 4) // VN por título (solo DESCUENTO)
+  annualRate       Decimal              @map("annual_rate") @db.Decimal(7, 4) // % anual
+  dayBasis         Int                  @map("day_basis") // 360 | 365
+  startDate        DateTime             @map("start_date") @db.Date
+  maturityDate     DateTime             @map("maturity_date") @db.Date
+  // Foto de las tasas de ISR de cada ejercicio que abarca, al abrir: [{year, rate, assumed}].
+  isrRatesApplied  Json                 @map("isr_rates_applied")
+  sourceAccountId  String               @map("source_account_id")
+  outflowRecorded  Boolean              @map("outflow_recorded") // false = "ya invertida" (sin salida)
+  status           TermInvestmentStatus @default(active)
+  closedAt         DateTime?            @map("closed_at") @db.Date
+  receivedAmount   Decimal?             @map("received_amount") @db.Decimal(12, 2)
+  payoutAccountId  String?              @map("payout_account_id")
+  renewedFromId    String?              @unique @map("renewed_from_id")
+  openOperationId  String?              @map("open_operation_id") @db.Uuid
+  closeOperationId String?              @map("close_operation_id") @db.Uuid
+  note             String?              @db.VarChar(500)
+  createdAt        DateTime             @default(now()) @map("created_at")
+  updatedAt        DateTime             @updatedAt @map("updated_at")
+
+  user          User               @relation("UserTermInvestments", fields: [userId], references: [id], onDelete: Cascade)
+  sourceAccount DebitAccount       @relation("AccountTermInvestments", fields: [sourceAccountId], references: [id], onDelete: NoAction)
+  payoutAccount DebitAccount?      @relation("AccountTermPayouts", fields: [payoutAccountId], references: [id], onDelete: NoAction)
+  renewedFrom   TermInvestment?    @relation("TermRenewals", fields: [renewedFromId], references: [id], onDelete: NoAction)
+  renewedTo     TermInvestment?    @relation("TermRenewals")
+  transactions  DebitTransaction[] @relation("TermInvestmentTransactions")
+
+  @@index([userId, status])
+  @@index([userId, maturityDate])
+  @@map("term_investments")
+}
+
+// Tasa anual de retención de ISR sobre el capital, por ejercicio (de la INSTANCIA:
+// parámetro legal, no dato del usuario). Semilla en la migración; editable en Ajustes.
+model IsrWithholdingRate {
+  year      Int      @id
+  rate      Decimal  @db.Decimal(6, 4) // % anual
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@map("isr_withholding_rates")
+}
+
+// ════════════════ Fase 10a-2: inmuebles, avalúos y rentas ════════════════
+
+enum PropertyType {
+  casa
+  departamento
+  terreno
+  local
+  otro
+}
+
+enum PropertyStatus {
+  active
+  sold
+}
+
+enum ValuationSource {
+  appraisal // avalúo (por omisión)
+  own_estimate // estimación propia
+}
+
+enum RentalContractStatus {
+  active
+  ended
+}
+
+model Property {
+  id                String         @id @default(uuid())
+  userId            String         @map("user_id")
+  name              String         @db.VarChar(120)
+  type              PropertyType
+  location          String?        @db.VarChar(255)
+  purchaseDate      DateTime       @map("purchase_date") @db.Date
+  purchasePrice     Decimal        @map("purchase_price") @db.Decimal(12, 2)
+  // Salida opcional al comprar (enganche o pago): property_purchase. NULL = sin salida.
+  purchaseAccountId String?        @map("purchase_account_id")
+  purchaseOutflow   Decimal?       @map("purchase_outflow") @db.Decimal(12, 2)
+  status            PropertyStatus @default(active)
+  soldAt            DateTime?      @map("sold_at") @db.Date
+  salePrice         Decimal?       @map("sale_price") @db.Decimal(12, 2)
+  saleAccountId     String?        @map("sale_account_id")
+  note              String?        @db.VarChar(500)
+  createdAt         DateTime       @default(now()) @map("created_at")
+  updatedAt         DateTime       @updatedAt @map("updated_at")
+
+  user               User                @relation("UserProperties", fields: [userId], references: [id], onDelete: Cascade)
+  saleAccount        DebitAccount?       @relation("AccountPropertySales", fields: [saleAccountId], references: [id], onDelete: NoAction)
+  purchaseAccount    DebitAccount?       @relation("AccountPropertyPurchases", fields: [purchaseAccountId], references: [id], onDelete: NoAction)
+  valuations         PropertyValuation[] @relation("PropertyValuations")
+  contracts          RentalContract[]    @relation("PropertyContracts")
+  loans              Loan[]              @relation("PropertyLoans")
+  debitTransactions  DebitTransaction[]  @relation("PropertyDebitTransactions")
+  creditTransactions CreditTransaction[] @relation("PropertyCreditTransactions")
+
+  @@index([userId, status])
+  @@map("properties")
+}
+
+model PropertyValuation {
+  id         String          @id @default(uuid())
+  userId     String          @map("user_id")
+  propertyId String          @map("property_id")
+  date       DateTime        @db.Date
+  value      Decimal         @db.Decimal(12, 2)
+  source     ValuationSource @default(appraisal)
+  note       String?         @db.VarChar(255)
+  isInitial  Boolean         @default(false) @map("is_initial") // la del alta (no se borra)
+  createdAt  DateTime        @default(now()) @map("created_at")
+
+  user     User     @relation("UserPropertyValuations", fields: [userId], references: [id], onDelete: Cascade)
+  property Property @relation("PropertyValuations", fields: [propertyId], references: [id], onDelete: NoAction)
+
+  @@index([propertyId, date])
+  @@map("property_valuations")
+}
+
+model RentalContract {
+  id                String               @id @default(uuid())
+  userId            String               @map("user_id")
+  propertyId        String               @map("property_id")
+  tenant            String               @db.VarChar(120)
+  amount            Decimal              @db.Decimal(12, 2)
+  paymentDay        Int                  @map("payment_day") // 1–31 (inexistente → último del mes)
+  accountId         String               @map("account_id") // cuenta destino fija de la renta
+  startDate         DateTime             @map("start_date") @db.Date
+  endDate           DateTime?            @map("end_date") @db.Date
+  status            RentalContractStatus @default(active)
+  endedAt           DateTime?            @map("ended_at") @db.Date
+  // Depósito en garantía: pactado; recibido (entra, pasivo); devuelto (sale) y retenido (ingreso "Rentas").
+  depositAmount     Decimal?             @map("deposit_amount") @db.Decimal(12, 2)
+  depositReceivedAt DateTime?            @map("deposit_received_at") @db.Date
+  depositReceived   Decimal?             @map("deposit_received") @db.Decimal(12, 2)
+  depositSettledAt  DateTime?            @map("deposit_settled_at") @db.Date
+  depositReturned   Decimal?             @map("deposit_returned") @db.Decimal(12, 2)
+  depositRetained   Decimal?             @map("deposit_retained") @db.Decimal(12, 2)
+  note              String?              @db.VarChar(500)
+  createdAt         DateTime             @default(now()) @map("created_at")
+  updatedAt         DateTime             @updatedAt @map("updated_at")
+
+  user         User                @relation("UserRentalContracts", fields: [userId], references: [id], onDelete: Cascade)
+  property     Property            @relation("PropertyContracts", fields: [propertyId], references: [id], onDelete: NoAction)
+  account      DebitAccount        @relation("AccountRentalContracts", fields: [accountId], references: [id], onDelete: NoAction)
+  templates    RecurringTemplate[] @relation("RentalContractTemplates")
+  transactions DebitTransaction[]  @relation("RentalContractTransactions")
+
+  @@index([propertyId])
+  @@index([userId, status])
+  @@map("rental_contracts")
+}
+
+// ════════════════ Fase 10b: bolsa (acciones, ETFs y FIBRAs) ════════════════
+// Casas de bolsa con su efectivo (nivel "invertido"), catálogo de instrumentos del
+// usuario, operaciones con costo promedio (calculado al vuelo en brokers/broker-calc.ts,
+// sin redondear), dividendos y precios. Efectivo y comisiones con 4 decimales
+// (excepción a DECIMAL(12,2): el IVA de la comisión puede traer milésimas).
+
+enum InstrumentType {
+  stock
+  etf
+  fibra
+  other
+}
+
+enum InstrumentMarket {
+  BMV
+  BIVA
+  SIC
+}
+
+enum TradeSide {
+  buy
+  sell
+}
+
+enum PriceSource {
+  manual
+  provider
+}
+
+enum BrokerCashKind {
+  opening // efectivo inicial (ya estaba en la casa de bolsa; sin salida del banco)
+  deposit // banco → casa de bolsa (broker_deposit)
+  withdrawal // casa de bolsa → banco (interest "rendimiento" + broker_withdrawal capital)
+}
+
+model Broker {
+  id          String    @id @default(uuid())
+  userId      String    @map("user_id")
+  name        String    @db.VarChar(120)
+  cashBalance Decimal   @default(0) @map("cash_balance") @db.Decimal(16, 4)
+  archivedAt  DateTime? @map("archived_at")
+  note        String?   @db.VarChar(500)
+  createdAt   DateTime  @default(now()) @map("created_at")
+  updatedAt   DateTime  @updatedAt @map("updated_at")
+
+  user                        User                         @relation("UserBrokers", fields: [userId], references: [id], onDelete: Cascade)
+  trades                      Trade[]                      @relation("BrokerTrades")
+  dividends                   Dividend[]                   @relation("BrokerDividends")
+  cashMovements               BrokerCashMovement[]         @relation("BrokerCashMovements")
+  debitTransactions           DebitTransaction[]           @relation("BrokerDebitTransactions")
+  expectedDividendResolutions ExpectedDividendResolution[] @relation("BrokerExpectedDividends")
+
+  @@index([userId])
+  @@map("brokers")
+}
+
+model Instrument {
+  id               String           @id @default(uuid())
+  userId           String           @map("user_id")
+  ticker           String           @db.VarChar(30) // clave de pizarra (con serie)
+  name             String?          @db.VarChar(120)
+  type             InstrumentType   @default(stock)
+  market           InstrumentMarket @default(BMV)
+  // Fase 10b-1: dividendos esperados (pendientes calculados; solo se guarda lo resuelto).
+  paysDividends    Boolean          @default(false) @map("pays_dividends")
+  dividendMonths   Int[]            @default([]) @map("dividend_months") @db.SmallInt // 1–12
+  dividendDay      Int              @default(15) @map("dividend_day") @db.SmallInt // 1–31 (inexistente → último del mes)
+  dividendPerShare Decimal?         @map("dividend_per_share") @db.Decimal(12, 6) // MXN por título (estimado)
+  dividendsFrom    DateTime?        @map("dividends_from") @db.Date // día 1 del mes en que se activó
+  createdAt        DateTime         @default(now()) @map("created_at")
+  updatedAt        DateTime         @updatedAt @map("updated_at")
+
+  user                        User                         @relation("UserInstruments", fields: [userId], references: [id], onDelete: Cascade)
+  trades                      Trade[]                      @relation("InstrumentTrades")
+  dividends                   Dividend[]                   @relation("InstrumentDividends")
+  prices                      InstrumentPrice[]            @relation("InstrumentPrices")
+  expectedDividendResolutions ExpectedDividendResolution[] @relation("InstrumentExpectedDividends")
+
+  @@unique([userId, ticker, market])
+  @@map("instruments")
+}
+
+model Trade {
+  id           String    @id @default(uuid())
+  userId       String    @map("user_id")
+  brokerId     String    @map("broker_id")
+  instrumentId String    @map("instrument_id")
+  side         TradeSide
+  date         DateTime  @db.Date
+  titles       Decimal   @db.Decimal(18, 6)
+  price        Decimal   @db.Decimal(18, 6)
+  commission   Decimal   @default(0) @db.Decimal(14, 4)
+  vat          Decimal   @default(0) @db.Decimal(14, 4) // IVA de la comisión
+  opening      Boolean   @default(false) // compra "ya la tenía": no mueve el efectivo
+  note         String?   @db.VarChar(255)
+  createdAt    DateTime  @default(now()) @map("created_at")
+
+  user       User       @relation("UserTrades", fields: [userId], references: [id], onDelete: Cascade)
+  broker     Broker     @relation("BrokerTrades", fields: [brokerId], references: [id], onDelete: NoAction)
+  instrument Instrument @relation("InstrumentTrades", fields: [instrumentId], references: [id], onDelete: NoAction)
+
+  @@index([brokerId, instrumentId, date])
+  @@index([userId, date])
+  @@map("trades")
+}
+
+model Dividend {
+  id           String   @id @default(uuid())
+  userId       String   @map("user_id")
+  brokerId     String   @map("broker_id")
+  instrumentId String?  @map("instrument_id")
+  date         DateTime @db.Date
+  gross        Decimal? @db.Decimal(14, 4) // bruto (opcional)
+  withheld     Decimal  @default(0) @db.Decimal(14, 4) // retención capturada
+  net          Decimal  @db.Decimal(14, 4) // neto real abonado al efectivo
+  note         String?  @db.VarChar(255)
+  createdAt    DateTime @default(now()) @map("created_at")
+
+  user               User                        @relation("UserDividends", fields: [userId], references: [id], onDelete: Cascade)
+  broker             Broker                      @relation("BrokerDividends", fields: [brokerId], references: [id], onDelete: NoAction)
+  instrument         Instrument?                 @relation("InstrumentDividends", fields: [instrumentId], references: [id], onDelete: NoAction)
+  expectedResolution ExpectedDividendResolution? @relation("ExpectedDividendDividend")
+
+  @@index([brokerId, date])
+  @@map("dividends")
+}
+
+// Fase 10b-1: dividendo esperado ya resuelto (confirmado con su dividendo u omitido).
+// Uno por (casa, emisora, mes); los pendientes se calculan (brokers/expected-dividends.ts).
+model ExpectedDividendResolution {
+  id           String   @id @default(uuid())
+  userId       String   @map("user_id")
+  brokerId     String   @map("broker_id")
+  instrumentId String   @map("instrument_id")
+  month        DateTime @db.Date // día 1 del mes
+  dueDate      DateTime @map("due_date") @db.Date // fecha estimada al resolverse
+  status       String   @db.VarChar(10) // confirmed | skipped (CHECK)
+  dividendId   String?  @unique @map("dividend_id")
+  createdAt    DateTime @default(now()) @map("created_at")
+
+  user       User       @relation("UserExpectedDividends", fields: [userId], references: [id], onDelete: Cascade)
+  broker     Broker     @relation("BrokerExpectedDividends", fields: [brokerId], references: [id], onDelete: NoAction)
+  instrument Instrument @relation("InstrumentExpectedDividends", fields: [instrumentId], references: [id], onDelete: NoAction)
+  dividend   Dividend?  @relation("ExpectedDividendDividend", fields: [dividendId], references: [id], onDelete: NoAction)
+
+  @@unique([brokerId, instrumentId, month])
+  @@index([userId])
+  @@map("expected_dividend_resolutions")
+}
+
+model BrokerCashMovement {
+  id          String         @id @default(uuid())
+  userId      String         @map("user_id")
+  brokerId    String         @map("broker_id")
+  kind        BrokerCashKind
+  date        DateTime       @db.Date
+  amount      Decimal        @db.Decimal(14, 4) // total (retiro: rendimiento + capital)
+  yieldPart   Decimal        @default(0) @map("yield_part") @db.Decimal(14, 4) // retiro: parte "Rendimientos"
+  accountId   String?        @map("account_id") // cuenta del banco (depósito/retiro)
+  operationId String?        @map("operation_id") @db.Uuid // filas de débito de la operación
+  note        String?        @db.VarChar(255)
+  createdAt   DateTime       @default(now()) @map("created_at")
+
+  user    User          @relation("UserBrokerCashMovements", fields: [userId], references: [id], onDelete: Cascade)
+  broker  Broker        @relation("BrokerCashMovements", fields: [brokerId], references: [id], onDelete: NoAction)
+  account DebitAccount? @relation("AccountBrokerCashMovements", fields: [accountId], references: [id], onDelete: NoAction)
+
+  @@index([brokerId, date])
+  @@map("broker_cash_movements")
+}
+
+model InstrumentPrice {
+  id           String      @id @default(uuid())
+  userId       String      @map("user_id")
+  instrumentId String      @map("instrument_id")
+  date         DateTime    @db.Date
+  price        Decimal     @db.Decimal(18, 6)
+  source       PriceSource @default(manual)
+  createdAt    DateTime    @default(now()) @map("created_at")
+  updatedAt    DateTime    @updatedAt @map("updated_at")
+
+  user       User       @relation("UserInstrumentPrices", fields: [userId], references: [id], onDelete: Cascade)
+  instrument Instrument @relation("InstrumentPrices", fields: [instrumentId], references: [id], onDelete: NoAction)
+
+  @@unique([instrumentId, date]) // uno por día; el manual le gana al del proveedor
+  @@map("instrument_prices")
+}
+
+// Corridas del job de precios (de la instancia; sin token ni URL).
+model PriceSyncRun {
+  id         String    @id @default(uuid())
+  provider   String    @db.VarChar(30)
+  startedAt  DateTime  @default(now()) @map("started_at")
+  finishedAt DateTime? @map("finished_at")
+  status     String    @db.VarChar(20) // running | ok | partial | error
+  fetched    Int       @default(0)
+  errorCode  String?   @map("error_code") @db.VarChar(80)
+
+  @@index([startedAt])
+  @@map("price_sync_runs")
+}
+
+// ──────────────── INGRESOS EXTRA (Fase 11-1) ────────────────
+// Clientes y trabajos del usuario. La FUENTE del ingreso es su categoría de
+// ingreso (IncomeCategory): el trabajo la guarda y sus cobros la heredan. Un
+// cobro = depósito normal (ruta del depósito: tope y sub-apartado) + su registro
+// con el desglose de la factura. Reglas en ARCHITECTURE §4. CHECKs en la migración.
+// Fase 11-2 — tipo de ingreso extra (sin inventario: la mercancía es un gasto al comprarla).
+enum JobKind {
+  service // servicio (todos los trabajos anteriores a la 11-2)
+  item // venta de un artículo
+}
+
+enum JobStatus {
+  open // con pendiente (acordado − cubierto > 0)
+  collected // cubierto = acordado
+  cancelled // el pendiente quedó como no recuperado (written_off)
+}
+
+model Client {
+  id        String   @id @default(uuid())
+  userId    String   @map("user_id")
+  name      String   @db.VarChar(100)
+  note      String?  @db.VarChar(500)
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  user User  @relation("UserClients", fields: [userId], references: [id], onDelete: Cascade)
+  jobs Job[] @relation("ClientJobs")
+
+  @@unique([userId, name])
+  @@map("clients")
+}
+
+model Job {
+  id             String         @id @default(uuid())
+  userId         String         @map("user_id")
+  clientId       String?        @map("client_id")
+  description    String         @db.VarChar(255)
+  kind           JobKind        @default(service) // Fase 11-2
+  origin         String?        @db.VarChar(60) // Fase 11-2: dónde se vendió (texto libre; CHECK sin vacíos ni espacios en los extremos)
+  agreedAmount   Decimal        @map("agreed_amount") @db.Decimal(12, 2) // total a cobrar (con IVA si hay factura)
+  invoiced       Boolean        @default(false)
+  incomeCategory IncomeCategory @default(TRABAJO_INDEPENDIENTE) @map("income_category") // fuente
+  date           DateTime       @db.Date
+  status         JobStatus      @default(open)
+  note           String?        @db.VarChar(500)
+  writtenOff     Decimal?       @map("written_off") @db.Decimal(12, 2) // no recuperado (solo cancelado)
+  collectedAt    DateTime?      @map("collected_at")
+  cancelledAt    DateTime?      @map("cancelled_at")
+  createdAt      DateTime       @default(now()) @map("created_at")
+  updatedAt      DateTime       @updatedAt @map("updated_at")
+
+  user               User                 @relation("UserJobs", fields: [userId], references: [id], onDelete: Cascade)
+  client             Client?              @relation("ClientJobs", fields: [clientId], references: [id], onDelete: NoAction)
+  expectedPayments   JobExpectedPayment[] @relation("JobExpectedPayments")
+  payments           JobPayment[]         @relation("JobPayments")
+  refunds            JobRefund[]          @relation("JobRefunds") // Fase 12-1
+  debitTransactions  DebitTransaction[]   @relation("JobDebitTransactions")
+  creditTransactions CreditTransaction[]  @relation("JobCreditTransactions")
+
+  @@index([userId, status])
+  @@index([userId, kind])
+  @@index([clientId])
+  @@map("jobs")
+}
+
+// Cobros esperados (Σ = acordado). Lo cubierto se aplica del más antiguo al más reciente.
+model JobExpectedPayment {
+  id        String   @id @default(uuid())
+  jobId     String   @map("job_id")
+  dueDate   DateTime @map("due_date") @db.Date
+  amount    Decimal  @db.Decimal(12, 2)
+  createdAt DateTime @default(now()) @map("created_at")
+
+  job Job @relation("JobExpectedPayments", fields: [jobId], references: [id], onDelete: Cascade)
+
+  @@index([jobId])
+  @@map("job_expected_payments")
+}
+
+// Cobro recibido: neto en la cuenta + desglose opcional (solo con factura; todo o nada).
+model JobPayment {
+  id          String   @id @default(uuid())
+  userId      String   @map("user_id")
+  jobId       String   @map("job_id")
+  accountId   String   @map("account_id")
+  date        DateTime @db.Date
+  netAmount   Decimal  @map("net_amount") @db.Decimal(12, 2)
+  subtotal    Decimal? @db.Decimal(12, 2)
+  vat         Decimal? @db.Decimal(12, 2) // IVA trasladado
+  isrWithheld Decimal? @map("isr_withheld") @db.Decimal(12, 2)
+  vatWithheld Decimal? @map("vat_withheld") @db.Decimal(12, 2)
+  operationId String   @map("operation_id") @db.Uuid // del depósito (siempre presente)
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  user              User               @relation("UserJobPayments", fields: [userId], references: [id], onDelete: Cascade)
+  job               Job                @relation("JobPayments", fields: [jobId], references: [id], onDelete: NoAction)
+  account           DebitAccount       @relation("AccountJobPayments", fields: [accountId], references: [id], onDelete: NoAction)
+  debitTransactions DebitTransaction[] @relation("JobPaymentDebitTransactions")
+
+  @@index([jobId])
+  @@index([userId, date])
+  @@map("job_payments")
+}
+
+// Fase 12-1 — reparto de un pago de tarjeta entre el ciclo cerrado con deuda y el abierto (lo
+// necesita la anulación para devolver la deuda exacta). Una fila por pago desde v1.25.0.
+model CreditPaymentAllocation {
+  id              String   @id @default(uuid())
+  userId          String   @map("user_id")
+  cardId          String   @map("card_id")
+  operationId     String   @unique @map("operation_id") @db.Uuid // del retiro (filas credit_payment)
+  amount          Decimal  @db.Decimal(12, 2)
+  previousCycleId String?  @map("previous_cycle_id")
+  appliedPrevious Decimal  @default(0) @map("applied_previous") @db.Decimal(12, 2)
+  currentCycleId  String   @map("current_cycle_id") // ciclo abierto al pagar
+  appliedCurrent  Decimal  @default(0) @map("applied_current") @db.Decimal(12, 2)
+  createdAt       DateTime @default(now()) @map("created_at")
+
+  user          User         @relation("UserCreditPaymentAllocations", fields: [userId], references: [id], onDelete: Cascade)
+  card          CreditCard   @relation("CardPaymentAllocations", fields: [cardId], references: [id], onDelete: NoAction)
+  previousCycle CreditCycle? @relation("PaymentAllocationsPrevious", fields: [previousCycleId], references: [id], onDelete: NoAction)
+  currentCycle  CreditCycle  @relation("PaymentAllocationsCurrent", fields: [currentCycleId], references: [id], onDelete: NoAction)
+
+  @@index([userId])
+  @@index([cardId])
+  @@map("credit_payment_allocations")
+}
+
+// Fase 12-1 — devolución de un trabajo o venta COBRADO: salida de una cuenta (PF1) por el total o
+// una parte. Resta del ingreso de la fuente del trabajo en el mes de la devolución. Con factura,
+// lo que resta es proporcional (monto × ingreso ÷ neto recibido) y el resto (IVA) es solo un dato.
+model JobRefund {
+  id           String   @id @default(uuid())
+  userId       String   @map("user_id")
+  jobId        String   @map("job_id")
+  accountId    String   @map("account_id")
+  date         DateTime @db.Date
+  amount       Decimal  @db.Decimal(12, 2) // lo que salió de la cuenta
+  incomeAmount Decimal  @map("income_amount") @db.Decimal(12, 2) // lo que resta del ingreso
+  vatInfo      Decimal  @default(0) @map("vat_info") @db.Decimal(12, 2) // amount − income_amount (dato)
+  note         String?  @db.VarChar(255)
+  operationId  String   @map("operation_id") @db.Uuid
+  createdAt    DateTime @default(now()) @map("created_at")
+
+  user              User               @relation("UserJobRefunds", fields: [userId], references: [id], onDelete: Cascade)
+  job               Job                @relation("JobRefunds", fields: [jobId], references: [id], onDelete: NoAction)
+  account           DebitAccount       @relation("AccountJobRefunds", fields: [accountId], references: [id], onDelete: NoAction)
+  debitTransactions DebitTransaction[] @relation("JobRefundDebitTransactions")
+
+  @@index([jobId])
+  @@index([userId, date])
+  @@map("job_refunds")
+}
+
+// ──────────────────── RECURRENTES DETECTADOS (Fase 12-3) ────────────────────
+// Sugerencia de recurrente detectada en los movimientos (recurring/detection.ts). La huella
+// (descripción normalizada + cuenta o tarjeta + frecuencia) es única por usuario: una
+// descartada (`dismissed`) no vuelve a aparecer nunca. Nunca crea nada sola.
+model RecurringSuggestion {
+  id              String             @id @default(uuid())
+  userId          String             @map("user_id")
+  fingerprint     String             @db.VarChar(400)
+  status          String             @default("pending") @db.VarChar(10) // pending | dismissed (CHECK)
+  direction       String             @db.VarChar(10) // expense | income (CHECK)
+  source          String             @db.VarChar(6) // debit | credit (CHECK)
+  accountId       String?            @map("account_id")
+  cardId          String?            @map("card_id")
+  descriptionNorm String             @map("description_norm") @db.VarChar(255)
+  description     String             @db.VarChar(255) // la más reciente, tal como se registró
+  frequency       RecurringFrequency // weekly | biweekly | semimonthly | monthly (CHECK)
+  amount          Decimal            @db.Decimal(12, 2) // mediana
+  nextDate        DateTime           @map("next_date") @db.Date
+  category        String?            @db.VarChar(40)
+  occurrences     Json // [{source, id, date, amount, description}] de la más reciente a la más antigua
+  firstSeenAt     DateTime           @default(now()) @map("first_seen_at")
+  lastSeenAt      DateTime           @default(now()) @map("last_seen_at")
+  dismissedAt     DateTime?          @map("dismissed_at")
+
+  user    User          @relation("UserRecurringSuggestions", fields: [userId], references: [id], onDelete: Cascade)
+  account DebitAccount? @relation("AccountRecurringSuggestions", fields: [accountId], references: [id], onDelete: NoAction)
+  card    CreditCard?   @relation("CardRecurringSuggestions", fields: [cardId], references: [id], onDelete: NoAction)
+
+  @@unique([userId, fingerprint])
+  @@index([userId, status])
+  @@index([accountId])
+  @@index([cardId])
+  @@map("recurring_suggestions")
+}
+
+// ──────────────────── HUECOS CONOCIDOS DE ESTADÍSTICAS (Fase 13-1) ────────────────────
+// Meses con datos incompletos que Estadísticas y su Excel avisan (antes una lista fija en el
+// código). Dato de cada instancia: no hay pantalla para editarlos (se cargan con SQL).
+model StatsKnownGap {
+  id        String   @id @default(uuid())
+  userId    String   @map("user_id")
+  fromMonth String   @map("from_month") @db.VarChar(7) // YYYY-MM
+  toMonth   String   @map("to_month") @db.VarChar(7) // YYYY-MM (incluido)
+  message   String   @db.VarChar(500)
+  createdAt DateTime @default(now()) @map("created_at")
+
+  user User @relation("UserStatsKnownGaps", fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("stats_known_gaps")
+}

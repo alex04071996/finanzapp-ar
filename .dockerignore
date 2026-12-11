@@ -1,0 +1,28 @@
+# .dockerignore de la RAÍZ (Fase 2 — contrato de tipos).
+# El contexto de build de las imágenes (api y web) es la raíz del repo para que
+# packages/contracts sea visible. Esto NO agranda la imagen final: cada Dockerfile
+# COPIA selectivamente (el API solo api/ + packages/contracts; web solo web/dist
+# + nginx/*.conf, Fase 3d). Aquí solo recortamos el contexto para que el build sea rápido y
+# no filtre secretos.
+
+# Dependencias: cada build corre su propio npm ci / expo export.
+**/node_modules
+
+# Git, logs, temporales.
+.git
+.gitignore
+**/*.log
+
+# Secretos y entornos (nunca al contexto). Se conservan los *.example.
+**/.env
+**/.env.*
+!**/.env.example
+
+# Artefactos regenerados por el build del API (NO excluir web/dist: lo
+# necesita deploy/web.Dockerfile).
+api/dist
+mobile/dist
+
+# Binarios/artefactos pesados que no entran en ningún build.
+**/*.apk
+**/*.keystore

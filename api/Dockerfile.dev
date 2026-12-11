@@ -1,0 +1,30 @@
+# ─────────────────────────────────────────────────────────────
+# FinanzApp API — Dockerfile de DESARROLLO (hot-reload)
+# El código real se monta como volumen desde docker-compose.dev.yml
+# (./api/src y ./api/prisma). node_modules vive solo en la imagen.
+# ─────────────────────────────────────────────────────────────
+FROM node:24-alpine
+WORKDIR /app
+ENV NODE_ENV=development
+
+# openssl: Prisma lo necesita en Alpine para elegir el engine correcto
+# (linux-musl-openssl-3.0.x). Sin él cae al engine 1.1.x y falla al cargar.
+# python3/make/g++ (Fase U-1): bcrypt 6 se compila desde el código fuente (musl).
+RUN apk add --no-cache openssl python3 make g++
+
+# Dependencias (capa cacheada mientras package*.json no cambie)
+COPY package*.json ./
+RUN npm install && npm rebuild bcrypt --build-from-source
+
+# Config de TypeScript/Nest (rara vez cambia; el src llega por volumen).
+COPY tsconfig.json tsconfig.build.json nest-cli.json ./
+
+# Schema de Prisma + cliente generado
+COPY prisma ./prisma
+RUN npx prisma generate
+
+EXPOSE 3000
+
+# El comando lo provee docker-compose.dev.yml: npm run start:dev
+# (nest start --watch). Default por si se corre la imagen suelta:
+CMD ["npm", "run", "start:dev"]

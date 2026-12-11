@@ -1,0 +1,55 @@
+# Override de DESARROLLO con hot-reload.
+# Uso:
+#   docker compose -f docker-compose.yml -f docker-compose.dev.yml up
+#
+# Aplica sobre docker-compose.yml: expone puertos útiles en local y
+# monta el código como volúmenes para recarga automática.
+
+services:
+
+  db:
+    # En dev exponemos Postgres SOLO en loopback para inspección con un cliente
+    # (DBeaver, psql, Prisma Studio). En producción permanece cerrado.
+    # U-1b: 127.0.0.1:${DEV_DB_PORT} (5433 por omisión), para no chocar con otro Postgres del host.
+    # El API y los scripts no dependen de este puerto: usan la red
+    # Docker (db:5432) o `docker exec`.
+    ports:
+      - "127.0.0.1:${DEV_DB_PORT:-5433}:5432"
+
+  # ──────────────────────────────────────────────────────────────
+  # API en modo desarrollo (NestJS hot-reload) — ACTIVO desde la Fase 2.
+  # Monta ./api/src y ./api/prisma como volúmenes para recarga con cada
+  # cambio. node_modules permanece en la imagen (no se monta encima).
+  # ──────────────────────────────────────────────────────────────
+  api:
+    build:
+      context: ./api
+      dockerfile: Dockerfile.dev
+      # BuildKit no resuelve DNS en su sandbox por defecto (intenta IPv6
+      # sin ruta → EAI_AGAIN). Construir sobre la red del host lo soluciona.
+      network: host
+    command: npm run start:dev
+    environment:
+      NODE_ENV: development
+      # Fase 10a-1.1: entorno reportado por /api/health (franja DESARROLLO y
+      # Ajustes). Explícito; sin valor por omisión en el código ni en el compose base.
+      APP_ENV: dev
+      # Paso 0.7: en dev el scheduler NO corre solo (los cron jobs no deben
+      # mover la copia de desarrollo). Los triggers dev-only siguen activos
+      # para probar cada job a mano.
+      SCHEDULER_ENABLED: "false"
+    volumes:
+      - ./api/src:/app/src
+      - ./api/prisma:/app/prisma
+      # Fase 2: el contrato de tipos (@finanzapp/contracts) se resuelve por
+      # tsconfig paths (../packages/contracts → /packages/contracts). Es solo-tipos
+      # (import type), así que NO se necesita en runtime; solo para typecheck/HMR.
+      - ./packages/contracts:/packages/contracts:ro
+      # tsconfig montados para que cambios de config (p. ej. paths) no exijan
+      # reconstruir la imagen dev.
+      - ./api/tsconfig.json:/app/tsconfig.json:ro
+      - ./api/tsconfig.build.json:/app/tsconfig.build.json:ro
+    ports:
+      # Host 3000 ya lo usa otro contenedor (homepage); mapeamos a 3001.
+      # Dentro de la red Docker el API sigue en 3000 (Nginx no se afecta).
+      - "3001:3000"   # API directa para pruebas sin pasar por Nginx

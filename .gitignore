@@ -1,0 +1,24 @@
+# Entorno — nunca versionar secretos
+.env
+*.env
+!.env.example
+
+# Dependencias
+node_modules/
+
+# Builds
+mobile/dist/
+api/dist/
+
+# Logs
+*.log
+
+# OS / editor
+.DS_Store
+.idea/
+.vscode/
+# Artefacto derivado de graphify (grafo de conocimiento del código)
+graphify-out/
+# Web (Vite, Fase 3a)
+web/dist/
+web/tsconfig.tsbuildinfo

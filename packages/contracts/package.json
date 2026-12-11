@@ -1,0 +1,17 @@
+{
+  "name": "@finanzapp/contracts",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Contrato de tipos API ↔ clientes de FinanzApp. SOLO tipos TypeScript: sin runtime, sin Prisma. Fuente de verdad única de respuestas y de requests (formato de cable). Consumido por api/, mobile/ y (Fase 3) web/.",
+  "types": "src/index.d.ts",
+  "main": "src/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./src/index.d.ts",
+      "default": "./src/index.d.ts"
+    }
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  }
+}

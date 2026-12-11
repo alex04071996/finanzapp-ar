@@ -1,0 +1,18 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* Fase 12-2 — valores por omisión de los colores del tema (claro + índigo). En la app los
+   reemplaza `vars(themeVars(modo, acento))` en la raíz (app/_layout.tsx). */
+:root {
+  --c-primary: 91 91 214;
+  --c-on-primary: 255 255 255;
+  --c-accent: 71 71 194;
+  --c-success: 4 120 87;
+  --c-danger: 185 28 28;
+  --c-warning: 180 83 9;
+  --c-success-fill: 4 120 87;
+  --c-danger-fill: 220 38 38;
+  --c-warning-fill: 180 83 9;
+  --c-control: 107 114 128;
+}

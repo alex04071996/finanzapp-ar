@@ -1,0 +1,65 @@
+# ─────────────────────────────────────────────────────────────
+# FinanzApp — Compose de PRODUCCIÓN (ejemplo genérico).
+#
+# Solo `image:`: las imágenes se construyen aparte (api/Dockerfile y deploy/web.Dockerfile)
+# y el tag llega en TAG (p. ej. `TAG=v1.28.0 docker compose up -d`). Las demás variables se
+# leen del `.env` de la instancia (scripts/install.sh lo genera; deploy/.env.example).
+# Primer arranque con la BD vacía: la API aplica las migraciones y la semilla, entra en
+# MODO INSTALACIÓN y escribe en su log el token para crear el administrador.
+# ─────────────────────────────────────────────────────────────
+networks:
+  finanzapp_net:
+    driver: bridge
+volumes:
+  postgres_data:
+services:
+  db:
+    image: postgres:16-alpine
+    container_name: finanzapp_db
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${DB_NAME}
+      POSTGRES_USER: ${DB_USER}
+      POSTGRES_PASSWORD: ${DB_PASSWORD}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    networks:
+      - finanzapp_net
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${DB_USER} -d ${DB_NAME}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+  api:
+    image: finanzapp-api:${TAG}
+    container_name: finanzapp_api
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: ${DATABASE_URL}
+      JWT_SECRET: ${JWT_SECRET}
+      CORS_ORIGINS: ${CORS_ORIGINS}
+      APP_URL: ${APP_URL}
+      TZ_SCHEDULER: ${TZ_SCHEDULER}
+      # Fase 10b-1: proveedor de precios de la bolsa. "manual" (sin llamadas externas)
+      # salvo PRICE_PROVIDER=databursatil + PRICE_PROVIDER_TOKEN (secreto, solo en .env).
+      PRICE_PROVIDER: ${PRICE_PROVIDER:-manual}
+      PRICE_PROVIDER_TOKEN: ${PRICE_PROVIDER_TOKEN:-}
+      NODE_ENV: production
+      # Fase 10a-1.1: entorno reportado por /api/health. Fijo: este compose solo se
+      # usa en producción. Sin él el API no arranca (no hay valor por omisión).
+      APP_ENV: prod
+    networks:
+      - finanzapp_net
+  web:
+    image: finanzapp-web:${TAG}
+    container_name: finanzapp_web
+    restart: unless-stopped
+    depends_on:
+      - api
+    ports:
+      - "${PORT:-80}:80"
+    networks:
+      - finanzapp_net

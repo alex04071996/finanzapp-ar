@@ -1,0 +1,28 @@
+{
+  // App (src/). TypeScript estricto. Tipos de API SOLO desde @finanzapp/contracts
+  // (mismo mecanismo de paths que api/ y mobile/; import type → sin runtime).
+  "compilerOptions": {
+    "target": "ES2022",
+    "lib": ["ES2023", "DOM", "DOM.Iterable"],
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "jsx": "react-jsx",
+    "strict": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
+    "noFallthroughCasesInSwitch": true,
+    "verbatimModuleSyntax": true,
+    "isolatedModules": true,
+    "skipLibCheck": true,
+    "noEmit": true,
+    "types": ["vite/client"],
+    "paths": {
+      "@/*": ["./src/*"],
+      "@finanzapp/contracts": ["../packages/contracts/src/index.d.ts"],
+      "@finanzapp/labels": ["../packages/labels/src/index.ts"]
+    }
+  },
+  "include": ["src"],
+  // Las pruebas tienen su propio tsconfig (tipos de Node solo ahí).
+  "exclude": ["src/**/*.test.ts", "src/**/*.test.tsx"]
+}

@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="es-MX" data-theme="light" data-scheme="light" data-accent="indigo">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="light dark" />
+    <title>FinanzApp</title>
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <!-- Nonce de estilos por petición (nginx lo sustituye; ver nginx/security-headers.conf). -->
+    <meta name="csp-nonce" content="__CSP_NONCE__" />
+    <!--
+      Tema resuelto ANTES de pintar (sin destello). Debe ir antes del CSS/JS.
+      Archivo propio (Fase 12-2): la CSP solo permite scripts de 'self'.
+    -->
+    <script src="/theme-init.js"></script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

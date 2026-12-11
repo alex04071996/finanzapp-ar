@@ -1,0 +1,76 @@
+networks:
+  finanzapp_net:
+    driver: bridge
+volumes:
+  postgres_data:
+services:
+  db:
+    image: postgres:16-alpine
+    container_name: finanzapp_db
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${DB_NAME}
+      POSTGRES_USER: ${DB_USER}
+      POSTGRES_PASSWORD: ${DB_PASSWORD}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    networks:
+      - finanzapp_net
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${DB_USER} -d ${DB_NAME}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+  api:
+    build:
+      context: ./api
+      dockerfile: Dockerfile
+      network: host
+    container_name: finanzapp_api
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: ${DATABASE_URL}
+      JWT_SECRET: ${JWT_SECRET}
+      CORS_ORIGINS: ${CORS_ORIGINS}
+      APP_URL: ${APP_URL}
+      TZ_SCHEDULER: ${TZ_SCHEDULER}
+      # Gatillo maestro del scheduler (cron jobs). Default true si no se define
+      # (prod lo deja correr). En dev se fija false (ver docker-compose.dev.yml
+      # y .env) para que los jobs no corran solos y la copia no diverja; los
+      # triggers dev-only siguen disponibles para probar manualmente.
+      SCHEDULER_ENABLED: ${SCHEDULER_ENABLED:-true}
+      # Fase 10b-1: proveedor de precios de la bolsa. "manual" (sin llamadas externas)
+      # salvo PRICE_PROVIDER=databursatil + PRICE_PROVIDER_TOKEN (secreto, solo en .env).
+      PRICE_PROVIDER: ${PRICE_PROVIDER:-manual}
+      PRICE_PROVIDER_TOKEN: ${PRICE_PROVIDER_TOKEN:-}
+      NODE_ENV: production
+      # APP_ENV (prod | dev) NO va aquí: lo fija cada entorno (docker-compose.dev.yml
+      # o deploy/docker-compose.prod.yml). Sin él el API no arranca (Fase 10a-1.1).
+    networks:
+      - finanzapp_net
+  # ──────────────────────────────────────────────────────────────
+  # NGINX — RETIRADO EN DEV (Paso 0.7). Tras el corte a prod (Fase 0.6)
+  # el CT de dev ya no sirve la app: se trabaja con la API dev en 3001
+  # (docker-compose.dev.yml) y el dev server de web/ (Vite, :5173) con proxy
+  # /api → 3001 (Expo web se retiró en la Fase 4). Este servicio queda tras el perfil "legacy"
+  # para que NO arranque con `docker compose up`; se conserva solo como
+  # referencia. (En prod, nginx vive en deploy/docker-compose.prod.yml,
+  # horneando web/dist en la imagen finanzapp-web:<TAG> desde la Fase 3d.)
+  # ──────────────────────────────────────────────────────────────
+  nginx:
+    image: nginx:alpine
+    container_name: finanzapp_nginx
+    restart: unless-stopped
+    profiles: ["legacy"]
+    ports:
+      - "${PORT:-8080}:80"
+      - "8443:443"
+    volumes:
+      - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./nginx/security-headers.conf:/etc/nginx/security-headers.conf:ro
+      - ./web/dist:/usr/share/nginx/html:ro
+    networks:
+      - finanzapp_net
